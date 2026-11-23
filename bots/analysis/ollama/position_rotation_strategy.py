@@ -24,6 +24,7 @@ DEFAULT_ENABLED = False
 DEFAULT_DRY_RUN = True
 MIN_OPEN_POSITIONS = 7
 MIN_POSITION_AGE_SECONDS = 60 * 60
+HIGH_LOSS_THRESHOLD = 99.0
 MAX_FALLBACK_CLOSE_ATTEMPTS = 1
 DEFAULT_SERVER_TIME_OFFSET_FROM_PRAGUE_HOURS = 1
 ACTIVE_START = time(hour=7, minute=25)
@@ -480,17 +481,40 @@ def _run_loss_fallback(
 			)
 			return
 
-		current = loss_candidates[0]
+		high_loss_candidates = [
+			position for position in loss_candidates
+			if position.net_profit < -HIGH_LOSS_THRESHOLD
+		]
+		if high_loss_candidates:
+			current = max(
+				high_loss_candidates,
+				key=lambda position: (
+					abs(position.net_profit) / position.volume,
+					abs(position.net_profit),
+					-position.ticket,
+				),
+			)
+			selection_reason = "highest score among net losses greater than 99"
+		else:
+			current = max(
+				loss_candidates,
+				key=lambda position: (
+					position.net_profit,
+					-position.ticket,
+				),
+			)
+			selection_reason = "least net loss; no eligible loss greater than 99"
 		loss_per_lot_score = abs(current.net_profit) / current.volume
 		selection_details = (
-			f"score={loss_per_lot_score:.2f}, volume={current.volume:g}"
+			f"selection={selection_reason}, score={loss_per_lot_score:.2f}, "
+			f"volume={current.volume:g}"
 		)
 		attempted_tickets.add(current.ticket)
 		attempts += 1
 		if dry_run:
 			result = "dry_run"
 			message = (
-				"Highest net loss per lot selected; no order sent "
+				f"{selection_reason.capitalize()} selected; no order sent "
 				f"({selection_details})"
 			)
 		else:
@@ -505,7 +529,7 @@ def _run_loss_fallback(
 			)
 			result = "closed" if closed else "close_failed"
 			if closed:
-				message = f"Closed highest net loss per lot candidate ({selection_details})"
+				message = f"Closed candidate ({selection_details})"
 			else:
 				error_message = (
 					close_errors[0] if close_errors

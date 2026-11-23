@@ -2,7 +2,7 @@
 
 ## 2026-11-21 (Nápad VI: Single Loss-Rotation Fallback)
 
-- Replaced the two least-losing fallback closes with at most one close: the eligible old losing position with the highest `abs(net_profit) / volume` score.
+- Replaced the two least-losing fallback closes with at most one close: prefer the eligible old losing position over 99 net loss with the highest `abs(net_profit) / volume` score; otherwise select the least-losing eligible position.
 - Keep existing fallback gates and the seven-position floor; log the selected score and volume in the rotation CSV message.
 - Removed the Nápad V Gemini shadow evaluator, its scheduler and configuration.
 

@@ -407,7 +407,7 @@ Pro ECN účet podle dodaného výpisu broker účtuje celou komisi při vstupn�
 
 ### Ztrátový fallback rotace (Nápad VI)
 
-Po stejných podmínkách jako dosavadní fallback III se z uzavírání ztrátových pozic vybere nejvýše jedna pozice starší než hodinu s nejvyšším skóre `abs(net_profit) / volume`. `net_profit` zahrnuje profit, swap, skutečně zaúčtované komise a poplatky; objem musí být kladný. Skóre i objem vybraného kandidáta se zapisují do zprávy v `trade_logs/position_rotation.csv`.
+Po stejných podmínkách jako dosavadní fallback III se zvažují způsobilé ztrátové pozice starší než hodinu. Pokud existuje alespoň jedna s čistou ztrátou vyšší než 99 v měně účtu (`net_profit < -99`), uzavře se nejvýše jedna z těchto pozic s nejvyšším skóre `abs(net_profit) / volume`. Pokud taková pozice neexistuje, uzavře se jedna nejméně ztrátová způsobilá pozice. `net_profit` zahrnuje profit, swap, skutečně zaúčtované komise a poplatky; objem musí být kladný. Důvod výběru, skóre a objem kandidáta se zapisují do zprávy v `trade_logs/position_rotation.csv`.
 
 Ostatní podmínky rotace zůstávají beze změny: okno `:25–:34`, ztrátový fallback až po vyhodnocení pětiminutového ziskového okna, žádné ziskové kandidáty podle stávajících pravidel, žádné mladé ziskové pozice a zachování nejméně sedmi otevřených pozic. Selhání uzavření nevede k pokusu o uzavření další pozice v témže fallbacku. Směrování vstupů a případné opětovné otevření uzavřeného symbolu se nemění.
 
