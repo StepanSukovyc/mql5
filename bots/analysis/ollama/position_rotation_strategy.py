@@ -638,6 +638,22 @@ def run_position_rotation_strategy_if_due(
 		effective_open_count = len(positions)
 		if dry_run:
 			effective_open_count -= len(set(state["dry_run_closed_tickets"]) & reflected_tickets)
+
+		portfolio_net_profit = round(sum(position.net_profit for position in positions), 2)
+		if portfolio_net_profit >= 0:
+			_log_action(
+				service_folder, now_utc=now, window_key=window_key, phase="scan",
+				dry_run=dry_run, open_position_count=effective_open_count, candidate=None,
+				result="portfolio_not_losing",
+				message=(
+					f"Combined open-position net P/L is {portfolio_net_profit:.2f}; "
+					"rotation skipped unless the combined result is negative"
+				),
+			)
+			state["last_evaluated_minute"] = minute_key
+			_save_state(service_folder, state)
+			return
+
 		if effective_open_count <= MIN_OPEN_POSITIONS:
 			_log_action(
 				service_folder, now_utc=now, window_key=window_key, phase="scan",
@@ -667,6 +683,7 @@ def run_position_rotation_strategy_if_due(
 			candidate=profit_candidates[0] if profit_candidates else best_old_position,
 			result="profit_candidates" if profit_candidates else "no_profit_candidates",
 			message=(
+				f"portfolio_net_profit={portfolio_net_profit:.2f}, "
 				f"old_positions={len(old_positions)}, old_net_profitable={len(profit_candidates)}, "
 				f"young_net_profitable={young_profit_count}"
 			),

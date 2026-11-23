@@ -139,7 +139,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		old_winner = self._position(1, age_hours=2, profit=5)
 		young_winner = self._position(2, age_hours=0.5, profit=2)
 		positions = [old_winner, young_winner] + [
-			self._position(ticket, age_hours=2, profit=-1) for ticket in range(3, 9)
+			self._position(ticket, age_hours=2, profit=-2) for ticket in range(3, 9)
 		]
 
 		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
@@ -158,8 +158,52 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertEqual(close.call_args.kwargs["position_ticket"], 1)
 		self.assertEqual(len(positions), 7)
 
+	def test_nonnegative_combined_open_position_pnl_skips_profitable_rotation(self) -> None:
+		positions = [self._position(1, profit=10)] + [
+			self._position(ticket, profit=-1) for ticket in range(2, 9)
+		]
+		with tempfile.TemporaryDirectory() as folder, patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch("position_rotation_strategy.close_position_by_ticket") as close:
+			for minute in (25, 30):
+				self._run_at(folder, 7, minute)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		close.assert_not_called()
+		skips = [row for row in logs if row["result"] == "portfolio_not_losing"]
+		self.assertEqual(len(skips), 2)
+		self.assertTrue(all("Combined open-position net P/L is 3.00" in row["message"] for row in skips))
+
+	def test_zero_combined_open_position_pnl_skips_loss_fallback(self) -> None:
+		positions = [self._position(1, profit=1)] + [
+			self._position(ticket, profit=-0.25) for ticket in range(2, 6)
+		] + [self._position(ticket, profit=0) for ticket in range(6, 9)]
+		with tempfile.TemporaryDirectory() as folder, patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch("position_rotation_strategy.close_position_by_ticket") as close:
+			self._run_at(folder, 7, 25)
+			self._run_at(folder, 7, 30)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		close.assert_not_called()
+		self.assertTrue(any(
+			row["result"] == "portfolio_not_losing"
+			and "Combined open-position net P/L is 0.00" in row["message"]
+			for row in logs
+		))
+
 	def test_stale_mt5_snapshot_cannot_drop_account_below_seven_positions(self) -> None:
-		positions = [self._position(ticket, profit=1) for ticket in range(1, 11)]
+		positions = [self._position(ticket, profit=1) for ticket in range(1, 4)] + [
+			self._position(ticket, profit=-10) for ticket in range(4, 11)
+		]
 		with tempfile.TemporaryDirectory() as folder, patch(
 			"position_rotation_strategy._snapshot_positions",
 			side_effect=self._snapshot_side_effect(positions),
@@ -463,7 +507,9 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		close.assert_not_called()
 
 	def test_dry_run_simulates_account_floor_across_minute_checks(self) -> None:
-		positions = [self._position(ticket, profit=1) for ticket in range(1, 11)]
+		positions = [self._position(ticket, profit=10) for ticket in range(1, 4)] + [
+			self._position(ticket, profit=-5) for ticket in range(4, 11)
+		]
 		with tempfile.TemporaryDirectory() as folder, patch.dict(
 			os.environ, {"POSITION_ROTATION_STRATEGY_DRY_RUN": "true"}
 		), patch(

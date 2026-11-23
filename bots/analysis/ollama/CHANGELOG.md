@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-23 (Skip Rotation When Combined Open P/L Is Nonnegative)
+
+- Before closing either profitable or losing positions, require combined net P/L across all open positions to be negative.
+- Include profit, swap, and charged commission/fees in each position's net P/L; log skipped checks with the combined value.
+
 ## 2026-11-23 (Loss Rotation Requires Margin Pressure or Full Position Capacity)
 
 - Keep losing positions open when free margin is above the account-monitor trading trigger and the global position cap is not reached.
