@@ -70,9 +70,16 @@ class PositionRotationStrategyTests(unittest.TestCase):
 
 		self.assertAlmostEqual(snapshots[0].age_seconds, 2 * 60 * 60)
 
-	def _run_at(self, folder: str, hour: int, minute: int) -> None:
+	def _run_at(
+		self, folder: str, hour: int, minute: int, *,
+		free_margin_ratio: float = 0.02, trigger_margin_threshold: float = 0.05,
+	) -> None:
 		with patch("position_rotation_strategy._get_service_folder", return_value=Path(folder)):
-			run_position_rotation_strategy_if_due(now_utc=self._prague(hour, minute))
+			run_position_rotation_strategy_if_due(
+				now_utc=self._prague(hour, minute),
+				free_margin_ratio=free_margin_ratio,
+				trigger_margin_threshold=trigger_margin_threshold,
+			)
 
 	def _snapshot_side_effect(
 		self, positions: list[SimpleNamespace]
@@ -187,8 +194,8 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		) as close, patch(
 			"position_rotation_strategy.get_position_charged_costs", return_value=0
 		):
-			self._run_at(folder, 7, 25)
-			self._run_at(folder, 7, 30)
+			self._run_at(folder, 7, 25, free_margin_ratio=0.05)
+			self._run_at(folder, 7, 30, free_margin_ratio=0.05)
 			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
 				"r", newline="", encoding="utf-8"
 			) as handle:
@@ -202,6 +209,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		fallback = next(row for row in logs if row["phase"] == "fallback")
 		self.assertIn("selection=highest score among net losses greater than 99", fallback["message"])
 		self.assertIn("score=1500.00, volume=0.1", fallback["message"])
+		self.assertIn("margin at/below trigger", fallback["message"])
 
 	def test_fallback_uses_least_loss_when_no_candidate_exceeds_99(self) -> None:
 		positions = [
@@ -236,6 +244,56 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		fallback = next(row for row in logs if row["phase"] == "fallback")
 		self.assertIn("least net loss; no eligible loss greater than 99", fallback["message"])
 		self.assertIn("score=200.00, volume=0.1", fallback["message"])
+
+	def test_fallback_keeps_losses_when_margin_and_position_capacity_are_available(self) -> None:
+		positions = [self._position(ticket, profit=-ticket) for ticket in range(1, 10)]
+		with tempfile.TemporaryDirectory() as folder, patch.dict(
+			os.environ, {"MT5_MAX_OPEN_POSITIONS": "10"}
+		), patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch("position_rotation_strategy.close_position_by_ticket") as close:
+			self._run_at(folder, 7, 25, free_margin_ratio=0.1)
+			self._run_at(folder, 7, 30, free_margin_ratio=0.1)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		close.assert_not_called()
+		fallback = next(row for row in logs if row["phase"] == "fallback")
+		self.assertEqual(fallback["result"], "capacity_available")
+
+	def test_full_position_limit_with_sufficient_margin_closes_least_loss(self) -> None:
+		positions = [
+			self._position(1, profit=-150, volume=0.1),
+			self._position(2, profit=-50, volume=0.01),
+		] + [self._position(ticket, profit=-200 - ticket, volume=1) for ticket in range(3, 9)]
+
+		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
+			positions[:] = [position for position in positions if position.ticket != position_ticket]
+			return True
+
+		with tempfile.TemporaryDirectory() as folder, patch.dict(
+			os.environ, {"MT5_MAX_OPEN_POSITIONS": "8"}
+		), patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch(
+			"position_rotation_strategy.close_position_by_ticket", side_effect=close_position
+		) as close, patch(
+			"position_rotation_strategy.get_position_charged_costs", return_value=0
+		):
+			self._run_at(folder, 7, 25, free_margin_ratio=0.1)
+			self._run_at(folder, 7, 30, free_margin_ratio=0.1)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		self.assertEqual([call.kwargs["position_ticket"] for call in close.call_args_list], [2])
+		fallback = next(row for row in logs if row["phase"] == "fallback")
+		self.assertIn("position limit reached with sufficient margin", fallback["message"])
 
 	def test_eight_positions_allow_only_one_fallback_close(self) -> None:
 		positions = [self._position(ticket, profit=-ticket) for ticket in range(1, 9)]
@@ -323,7 +381,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertEqual(failures[0]["result"], "close_failed")
 		self.assertIn("Failed to get tick for closing SYM1", failures[0]["message"])
 		self.assertIn("terminal unavailable", failures[0]["message"])
-		self.assertIn("selected selection=least net loss; no eligible loss greater than 99", failures[0]["message"])
+		self.assertIn("selection=least net loss; no eligible loss greater than 99", failures[0]["message"])
 		self.assertIn("score=100.00, volume=0.01", failures[0]["message"])
 		order_send.assert_not_called()
 

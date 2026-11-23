@@ -236,7 +236,7 @@ class NegativeSwapTakeProfitTests(unittest.TestCase):
 		calls = []
 		with patch("account_monitor._remove_negative_swap_take_profits", side_effect=lambda: calls.append("tp")), patch(
 			"account_monitor.run_position_rotation_strategy_if_due",
-			side_effect=lambda: calls.append("position_rotation"),
+			side_effect=lambda **_kwargs: calls.append("position_rotation"),
 		), patch(
 			"account_monitor.run_profit_cleanup_strategy_if_due",
 			side_effect=lambda _account: calls.append("profit_cleanup"),
@@ -256,11 +256,13 @@ class NegativeSwapTakeProfitTests(unittest.TestCase):
 		) as profit_cleanup, patch(
 			"account_monitor.run_profit_protection_strategy_if_due"
 		) as profit, patch("account_monitor.run_swap_rollover_cleanup_strategy_if_due") as cleanup:
-			_run_management_tasks({"balance": 5000.0})
-		profit_cleanup.assert_called_once_with({"balance": 5000.0})
-		rotation.assert_called_once_with()
+			with patch("account_monitor._get_margin_threshold", return_value=0.05):
+				account_info = {"balance": 5000.0, "raw_margin_free": 250.0}
+				_run_management_tasks(account_info)
+		profit_cleanup.assert_called_once_with(account_info)
+		rotation.assert_called_once_with(free_margin_ratio=0.05, trigger_margin_threshold=0.05)
 		profit.assert_called_once_with()
-		cleanup.assert_called_once_with({"balance": 5000.0})
+		cleanup.assert_called_once_with(account_info)
 
 
 class OldLossCleanupTests(unittest.TestCase):

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-23 (Loss Rotation Requires Margin Pressure or Full Position Capacity)
+
+- Keep losing positions open when free margin is above the account-monitor trading trigger and the global position cap is not reached.
+- At/below the trigger, prioritize eligible losses over 99 by highest loss-per-lot score; at the position cap with sufficient margin, close the least-losing eligible position.
+- Pass the same free-margin ratio and threshold used by the account monitor into hourly position rotation; the rotation never opens a trade.
+
 ## 2026-11-21 (Nápad VI: Single Loss-Rotation Fallback)
 
 - Replaced the two least-losing fallback closes with at most one close: prefer the eligible old losing position over 99 net loss with the highest `abs(net_profit) / volume` score; otherwise select the least-losing eligible position.

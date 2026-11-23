@@ -418,6 +418,8 @@ def _run_loss_fallback(
 	now_utc: datetime,
 	window_key: str,
 	dry_run: bool,
+	free_margin_ratio: Optional[float],
+	trigger_margin_threshold: Optional[float],
 ) -> None:
 	state["fallback_evaluated"] = True
 	_save_state(service_folder, state)
@@ -459,6 +461,36 @@ def _run_loss_fallback(
 			)
 			return
 
+		if (
+			free_margin_ratio is None
+			or trigger_margin_threshold is None
+			or not math.isfinite(free_margin_ratio)
+			or not math.isfinite(trigger_margin_threshold)
+		):
+			_log_action(
+				service_folder, now_utc=now_utc, window_key=window_key, phase="fallback",
+				dry_run=dry_run, open_position_count=open_count, candidate=None,
+				result="margin_status_unavailable",
+				message="Margin ratio or trading trigger threshold is unavailable; no loss position closed",
+			)
+			return
+
+		margin_shortage = free_margin_ratio <= trigger_margin_threshold
+		position_limit_reached = open_count >= get_max_open_positions()
+		if not margin_shortage and not position_limit_reached:
+			_log_action(
+				service_folder, now_utc=now_utc, window_key=window_key, phase="fallback",
+				dry_run=dry_run, open_position_count=open_count, candidate=None,
+				result="capacity_available",
+				message=(
+					"Loss positions kept: free margin is above the trading trigger and "
+					"the account position limit is not reached "
+					f"(margin={free_margin_ratio:.4%}, trigger={trigger_margin_threshold:.4%}, "
+					f"positions={open_count}/{get_max_open_positions()})"
+				),
+			)
+			return
+
 		loss_candidates = sorted(
 			(
 				position for position in positions
@@ -481,20 +513,34 @@ def _run_loss_fallback(
 			)
 			return
 
-		high_loss_candidates = [
-			position for position in loss_candidates
-			if position.net_profit < -HIGH_LOSS_THRESHOLD
-		]
-		if high_loss_candidates:
-			current = max(
-				high_loss_candidates,
-				key=lambda position: (
-					abs(position.net_profit) / position.volume,
-					abs(position.net_profit),
-					-position.ticket,
-				),
+		if margin_shortage:
+			high_loss_candidates = [
+				position for position in loss_candidates
+				if position.net_profit < -HIGH_LOSS_THRESHOLD
+			]
+			if high_loss_candidates:
+				current = max(
+					high_loss_candidates,
+					key=lambda position: (
+						abs(position.net_profit) / position.volume,
+						abs(position.net_profit),
+						-position.ticket,
+					),
+				)
+				selection_reason = "highest score among net losses greater than 99"
+			else:
+				current = max(
+					loss_candidates,
+					key=lambda position: (
+						position.net_profit,
+						-position.ticket,
+					),
+				)
+				selection_reason = "least net loss; no eligible loss greater than 99"
+			pressure_reason = (
+				f"margin at/below trigger ({free_margin_ratio:.4%} <= "
+				f"{trigger_margin_threshold:.4%})"
 			)
-			selection_reason = "highest score among net losses greater than 99"
 		else:
 			current = max(
 				loss_candidates,
@@ -503,11 +549,16 @@ def _run_loss_fallback(
 					-position.ticket,
 				),
 			)
-			selection_reason = "least net loss; no eligible loss greater than 99"
+			selection_reason = "least net loss; position limit reached with sufficient margin"
+			pressure_reason = (
+				f"position limit reached ({open_count}/{get_max_open_positions()}) "
+				f"with margin above trigger ({free_margin_ratio:.4%} > "
+				f"{trigger_margin_threshold:.4%})"
+			)
 		loss_per_lot_score = abs(current.net_profit) / current.volume
 		selection_details = (
-			f"selection={selection_reason}, score={loss_per_lot_score:.2f}, "
-			f"volume={current.volume:g}"
+			f"reason={pressure_reason}, selection={selection_reason}, "
+			f"score={loss_per_lot_score:.2f}, volume={current.volume:g}"
 		)
 		attempted_tickets.add(current.ticket)
 		attempts += 1
@@ -544,7 +595,12 @@ def _run_loss_fallback(
 			result=result, message=message,
 		)
 
-def run_position_rotation_strategy_if_due(*, now_utc: Optional[datetime] = None) -> None:
+def run_position_rotation_strategy_if_due(
+	*,
+	now_utc: Optional[datetime] = None,
+	free_margin_ratio: Optional[float] = None,
+	trigger_margin_threshold: Optional[float] = None,
+) -> None:
 	"""Rotate old positions during the Prague-time hourly window, preserving seven positions."""
 	if not _is_enabled():
 		return
@@ -654,6 +710,8 @@ def run_position_rotation_strategy_if_due(*, now_utc: Optional[datetime] = None)
 				_run_loss_fallback(
 					service_folder, state, now_utc=now, window_key=window_key,
 					dry_run=dry_run,
+					free_margin_ratio=free_margin_ratio,
+					trigger_margin_threshold=trigger_margin_threshold,
 				)
 
 		state["last_evaluated_minute"] = minute_key
