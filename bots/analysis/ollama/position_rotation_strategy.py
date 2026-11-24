@@ -24,7 +24,7 @@ DEFAULT_ENABLED = False
 DEFAULT_DRY_RUN = True
 MIN_OPEN_POSITIONS = 7
 MIN_POSITION_AGE_SECONDS = 60 * 60
-HIGH_LOSS_THRESHOLD = 99.0
+DEFAULT_HIGH_LOSS_THRESHOLD = 99.0
 MAX_FALLBACK_CLOSE_ATTEMPTS = 1
 DEFAULT_SERVER_TIME_OFFSET_FROM_PRAGUE_HOURS = 1
 ACTIVE_START = time(hour=7, minute=25)
@@ -126,6 +126,22 @@ def _get_service_folder() -> Optional[Path]:
 	if raw is None:
 		raw = _load_dotenv_value("SERVICE_DEST_FOLDER")
 	return Path(raw) if raw else None
+
+
+def _get_high_loss_threshold() -> float:
+	key = "HIGH_LOSS_THRESHOLD"
+	raw = os.getenv(key)
+	if raw is None:
+		raw = _load_dotenv_value(key)
+	if raw is None:
+		return DEFAULT_HIGH_LOSS_THRESHOLD
+	try:
+		value = float(raw)
+	except ValueError as exc:
+		raise RuntimeError(f"Invalid {key}: {raw!r}; expected a positive finite number") from exc
+	if not math.isfinite(value) or value <= 0:
+		raise RuntimeError(f"Invalid {key}: {raw!r}; expected a positive finite number")
+	return value
 
 
 def _get_active_bounds() -> tuple[time, time]:
@@ -421,6 +437,7 @@ def _run_loss_fallback(
 	free_margin_ratio: Optional[float],
 	trigger_margin_threshold: Optional[float],
 ) -> None:
+	high_loss_threshold = _get_high_loss_threshold()
 	state["fallback_evaluated"] = True
 	_save_state(service_folder, state)
 	attempted_tickets: set[int] = set()
@@ -516,7 +533,7 @@ def _run_loss_fallback(
 		if margin_shortage:
 			high_loss_candidates = [
 				position for position in loss_candidates
-				if position.net_profit < -HIGH_LOSS_THRESHOLD
+				if position.net_profit < -high_loss_threshold
 			]
 			if high_loss_candidates:
 				current = max(
@@ -527,7 +544,7 @@ def _run_loss_fallback(
 						-position.ticket,
 					),
 				)
-				selection_reason = "highest score among net losses greater than 99"
+				selection_reason = f"highest score among net losses greater than {high_loss_threshold:g}"
 			else:
 				current = max(
 					loss_candidates,
@@ -536,7 +553,7 @@ def _run_loss_fallback(
 						-position.ticket,
 					),
 				)
-				selection_reason = "least net loss; no eligible loss greater than 99"
+				selection_reason = f"least net loss; no eligible loss greater than {high_loss_threshold:g}"
 			pressure_reason = (
 				f"margin at/below trigger ({free_margin_ratio:.4%} <= "
 				f"{trigger_margin_threshold:.4%})"

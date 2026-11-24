@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-24 (Configurable Rotation Loss Threshold)
+
+- Read `HIGH_LOSS_THRESHOLD` from the environment, defaulting to 99; reject nonpositive and nonfinite values instead of closing with an invalid threshold.
+
 ## 2026-11-23 (Skip Rotation When Combined Open P/L Is Nonnegative)
 
 - Before closing either profitable or losing positions, require combined net P/L across all open positions to be negative.
