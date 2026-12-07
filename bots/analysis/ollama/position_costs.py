@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import MetaTrader5 as mt5
+
+from trade_outcomes import get_recorded_position_charged_costs
 
 
 def _sum_deal_costs(deals: Any) -> float:
@@ -70,6 +75,25 @@ def get_position_charged_costs(position: Any) -> float:
 		if getattr(deal, "position_id", None) == position_id
 	)
 	if not position_deals:
+		service_folder = os.environ.get("SERVICE_DEST_FOLDER", "").strip()
+		if service_folder:
+			try:
+				costs = get_recorded_position_charged_costs(
+					Path(service_folder), position, now_utc=end,
+				)
+			except RuntimeError as exc:
+				raise RuntimeError(
+					f"No deal history returned for position {position_id}; "
+					f"position-filter last_error={position_filter_error}; "
+					f"time-range deals={len(history)}; recorded costs unavailable: {exc}"
+				) from exc
+			logging.getLogger(__name__).warning(
+				"MT5 deal history missing for position %s (ticket=%s, symbol=%s); "
+				"using confirmed recorded commission/fee %.2f for unchanged position",
+				position_id, getattr(position, "ticket", None),
+				getattr(position, "symbol", None), costs,
+			)
+			return costs
 		raise RuntimeError(
 			f"No deal history returned for position {position_id} "
 			f"after position-filter and time-range queries; "

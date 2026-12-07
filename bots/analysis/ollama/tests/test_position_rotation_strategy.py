@@ -590,6 +590,55 @@ class PositionRotationStrategyTests(unittest.TestCase):
 
 		close.assert_not_called()
 
+	def test_missing_live_history_does_not_block_rotation_with_confirmed_costs(self) -> None:
+		now = self._prague(7, 25)
+		positions = [self._position(ticket, profit=-120, swap=-2) for ticket in range(1, 9)]
+		position = positions[0]
+		position.identifier = position.ticket
+		position.price_open = 104.506
+		metadata = {
+			"position_id": position.ticket, "symbol": position.symbol, "action": "BUY",
+			"entry_volume": position.volume, "entry_price": position.price_open,
+			"processed_deal_ids": ["32197180"], "commission": -1.8, "fee": 0.0,
+			"exit_volume": 0.0, "exit_deal_count": 0,
+		}
+
+		def history(*args: object, **kwargs: object) -> tuple:
+			if args or kwargs.get("position") == position.ticket:
+				return ()
+			return (SimpleNamespace(commission=-0.1, fee=0.0),)
+
+		with tempfile.TemporaryDirectory() as folder, patch.dict(
+			os.environ, {"SERVICE_DEST_FOLDER": folder}
+		), patch("position_rotation_strategy.mt5.positions_get", return_value=positions), patch(
+			"position_costs.mt5.history_deals_get", side_effect=history
+		), patch("position_costs.mt5.last_error", return_value=(1, "Success")), patch(
+			"position_costs.datetime"
+		) as clock:
+			clock.now.return_value = now
+			clock.fromtimestamp.side_effect = datetime.fromtimestamp
+			logs = Path(folder) / "trade_logs"
+			logs.mkdir()
+			outcome_state = {
+				"pending_positions": {str(position.ticket): metadata},
+				"last_history_scan_utc": now.isoformat(),
+			}
+			state_path = logs / "trade_outcomes_state.json"
+			state_path.write_text(json.dumps(outcome_state), encoding="utf-8")
+			with self.assertLogs("position_costs", level="WARNING"):
+				snapshots = rotation._snapshot_positions(now)
+				with patch("position_rotation_strategy.close_position_by_ticket", return_value=True) as close:
+					self._run_at(folder, 7, 25)
+					clock.now.return_value = self._prague(7, 30)
+					outcome_state["last_history_scan_utc"] = self._prague(7, 30).isoformat()
+					state_path.write_text(json.dumps(outcome_state), encoding="utf-8")
+					self._run_at(folder, 7, 30)
+					close.assert_called_once()
+					self.assertEqual(close.call_args.kwargs["position_ticket"], position.ticket)
+		self.assertEqual(len(snapshots), 8)
+		self.assertEqual(snapshots[0].net_profit, -123.8)
+		self.assertEqual(snapshots[1].net_profit, -122.1)
+
 	def test_profit_eligibility_uses_swap_and_charged_costs(self) -> None:
 		positions = [self._position(1, profit=0.5, swap=-0.1)] + [
 			self._position(ticket, profit=-1) for ticket in range(2, 9)

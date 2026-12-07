@@ -230,7 +230,7 @@ def _run_management_tasks(account_info: dict, stop_event: Optional[threading.Eve
 		(
 			"position_rotation",
 			lambda: run_position_rotation_strategy_if_due(
-				free_margin_ratio=_get_trading_trigger_margin_ratio(account_info),
+				free_margin_ratio=_get_rotation_margin_ratio(account_info),
 				trigger_margin_threshold=_get_margin_threshold(),
 			),
 		),
@@ -263,6 +263,18 @@ def _get_trading_trigger_margin_ratio(account_info: dict) -> float:
 	raw_margin_free = float(account_info.get('raw_margin_free', account_info.get('margin_free', 0.0)) or 0.0)
 	return raw_margin_free / balance
 
+
+def _get_rotation_margin_ratio(account_info: dict) -> float:
+	"""Use margin spendable by order execution, excluding the balance reserve."""
+	balance = float(account_info.get("balance", 0.0) or 0.0)
+	if not math.isfinite(balance) or balance <= 0:
+		raise RuntimeError("Cannot evaluate rotation margin without a positive balance")
+	if "margin_free" not in account_info:
+		raise RuntimeError("Cannot evaluate rotation without effective free margin")
+	margin_free = float(account_info["margin_free"])
+	if not math.isfinite(margin_free):
+		raise RuntimeError("Cannot evaluate rotation with nonfinite effective free margin")
+	return margin_free / balance
 
 def print_account_status(account_info: dict) -> None:
 	"""Print account status to console (single line)."""

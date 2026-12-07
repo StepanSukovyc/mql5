@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -85,6 +86,56 @@ def _normalize_datetime(value: datetime) -> datetime:
 	if value.tzinfo is None:
 		return value.replace(tzinfo=timezone.utc)
 	return value.astimezone(timezone.utc)
+
+
+def get_recorded_position_charged_costs(
+	service_folder: Path, position: Any, *, now_utc: datetime,
+) -> float:
+	"""Recover a confirmed entry's costs only while its position remains unchanged."""
+	state = _load_state(service_folder)
+	position_id = _position_id(position)
+	metadata = state["pending_positions"].get(str(position_id))
+	if not isinstance(metadata, dict):
+		raise RuntimeError(f"No recorded deal costs for position {position_id}")
+	try:
+		last_scan = datetime.fromisoformat(state["last_history_scan_utc"])
+		scan_age = (_normalize_datetime(now_utc) - _normalize_datetime(last_scan)).total_seconds()
+		if not 0 <= scan_age <= 120:
+			raise ValueError("recorded deal history scan is not fresh")
+		deal_ids = metadata["processed_deal_ids"]
+		if (
+			not isinstance(deal_ids, list) or len(deal_ids) != 1
+			or not str(deal_ids[0]).isdigit() or int(deal_ids[0]) <= 0
+		):
+			raise ValueError("a single confirmed entry deal is required")
+		if (
+			int(metadata["position_id"]) != position_id
+			or metadata["symbol"] != position.symbol
+			or position.type not in (mt5.POSITION_TYPE_BUY, mt5.POSITION_TYPE_SELL)
+			or metadata["action"] != (
+				"BUY" if position.type == mt5.POSITION_TYPE_BUY else "SELL"
+			)
+			or float(metadata["exit_volume"]) != 0
+			or float(metadata["exit_deal_count"]) != 0
+		):
+			raise ValueError("recorded position identity or exit state does not match")
+		for recorded, current in (
+			(metadata["entry_volume"], position.volume),
+			(metadata["entry_price"], position.price_open),
+		):
+			if (
+				not math.isfinite(float(recorded)) or float(recorded) <= 0
+				or not math.isclose(float(recorded), float(current), rel_tol=1e-9, abs_tol=1e-9)
+			):
+				raise ValueError("position volume or entry price has changed")
+		commission, fee = float(metadata["commission"]), float(metadata["fee"])
+		if not math.isfinite(commission) or not math.isfinite(fee):
+			raise ValueError("recorded costs are not finite")
+	except (KeyError, AttributeError, TypeError, ValueError, OverflowError) as exc:
+		raise RuntimeError(
+			f"Cannot use recorded deal costs for position {position_id}: {exc}"
+		) from exc
+	return round(commission + fee, 2)
 
 
 def _mt5_time_to_datetime(value: object) -> Optional[datetime]:

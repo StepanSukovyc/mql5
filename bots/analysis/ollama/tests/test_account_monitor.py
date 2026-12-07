@@ -24,6 +24,25 @@ class AccountMonitorTests(unittest.TestCase):
 		self.daily_profit_exit = self.enterContext(patch("account_monitor.run_daily_profit_exit_strategy_if_due"))
 		self.old_loss_cleanup = self.enterContext(patch("account_monitor.run_old_loss_cleanup_if_due"))
 
+	def test_rotation_uses_spendable_margin_not_raw_margin(self) -> None:
+		with patch("account_monitor.run_position_rotation_strategy_if_due") as rotation, patch(
+			"account_monitor._get_margin_threshold", return_value=0.05
+		), patch("account_monitor._remove_negative_swap_take_profits"), patch(
+			"account_monitor.process_closed_trade_outcomes"
+		), patch("account_monitor.run_profit_cleanup_strategy_if_due"), patch(
+			"account_monitor.run_profit_protection_strategy_if_due"
+		), patch("account_monitor.run_virtual_stop_loss_strategy_if_due"), patch(
+			"account_monitor.run_swap_rollover_cleanup_strategy_if_due"
+		):
+			account = {"balance": 8000.0, "margin_free": 0.0, "raw_margin_free": 472.56}
+			_run_management_tasks(account)
+			rotation.assert_called_once_with(
+				free_margin_ratio=0.0, trigger_margin_threshold=0.05,
+			)
+			self.assertAlmostEqual(
+				account_monitor._get_trading_trigger_margin_ratio(account), 0.05907
+			)
+
 	@patch.dict(
 		os.environ,
 		{
@@ -142,7 +161,7 @@ class AccountMonitorTests(unittest.TestCase):
 			with patch.dict(os.environ, {"SERVICE_DEST_FOLDER": temp_dir}, clear=False), patch(
 				"account_monitor.process_closed_trade_outcomes"
 			) as mock_outcomes, patch("account_monitor._remove_negative_swap_take_profits"):
-				_run_management_tasks({"balance": 5000.0})
+				_run_management_tasks({"balance": 5000.0, "margin_free": 250.0})
 				mock_outcomes.assert_called_once_with(Path(temp_dir))
 
 		mock_swap_cleanup.assert_called_once()
@@ -245,7 +264,7 @@ class NegativeSwapTakeProfitTests(unittest.TestCase):
 		), patch(
 			"account_monitor.run_swap_rollover_cleanup_strategy_if_due", side_effect=lambda _account: calls.append("cleanup")
 		):
-			_run_management_tasks({"balance": 5000.0})
+			_run_management_tasks({"balance": 5000.0, "margin_free": 250.0})
 		self.assertEqual(calls, ["tp", "position_rotation", "profit_cleanup", "profit", "cleanup"])
 
 	def test_removal_failure_does_not_disable_other_management_tasks(self) -> None:
@@ -257,7 +276,7 @@ class NegativeSwapTakeProfitTests(unittest.TestCase):
 			"account_monitor.run_profit_protection_strategy_if_due"
 		) as profit, patch("account_monitor.run_swap_rollover_cleanup_strategy_if_due") as cleanup:
 			with patch("account_monitor._get_margin_threshold", return_value=0.05):
-				account_info = {"balance": 5000.0, "raw_margin_free": 250.0}
+				account_info = {"balance": 5000.0, "margin_free": 250.0, "raw_margin_free": 250.0}
 				_run_management_tasks(account_info)
 		profit_cleanup.assert_called_once_with(account_info)
 		rotation.assert_called_once_with(free_margin_ratio=0.05, trigger_margin_threshold=0.05)

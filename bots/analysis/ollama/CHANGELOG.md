@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-07 (Missing Position History and Rotation Margin)
+
+- Recover missing MT5 history costs from the existing outcome ledger only for a single confirmed entry deal, unchanged symbol/direction/volume/entry price, no exits, finite costs, and a history scan at most 120 seconds old. Emit a warning; unknown, stale, or mismatched costs still block the calculation.
+- Use effective free margin after the balance reserve for loss rotation, matching order execution. Keep the account-monitor wake-up ratio and entry checks unchanged.
+
 ## 2026-11-24 (Configurable Rotation Loss Threshold)
 
 - Read `HIGH_LOSS_THRESHOLD` from the environment, defaulting to 99; reject nonpositive and nonfinite values instead of closing with an invalid threshold.

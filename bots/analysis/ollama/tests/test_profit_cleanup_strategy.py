@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -60,6 +62,61 @@ class ProfitCleanupStrategyTests(unittest.TestCase):
 			), patch("position_costs.mt5.last_error", return_value=(-1, "unavailable")):
 				with self.assertRaises(RuntimeError):
 					get_position_charged_costs(position)
+
+	def test_missing_history_recovers_confirmed_costs_for_unchanged_position(self) -> None:
+		position = SimpleNamespace(
+			identifier=33453118, ticket=33453118, symbol="AUDJPY_ecn", type=1,
+			volume=0.18, price_open=104.506, time=1_795_591_632,
+		)
+		now = datetime(2026, 12, 7, 9, 33, tzinfo=timezone.utc)
+		metadata = {
+			"position_id": 33453118, "symbol": "AUDJPY_ecn", "action": "SELL",
+			"entry_volume": 0.18, "entry_price": 104.506,
+			"processed_deal_ids": ["32197180"], "commission": -1.8, "fee": 0.0,
+			"exit_volume": 0.0, "exit_deal_count": 0,
+		}
+		with tempfile.TemporaryDirectory() as folder, patch.dict(
+			os.environ, {"SERVICE_DEST_FOLDER": folder}
+		), patch(
+			"position_costs.mt5.history_deals_get", return_value=()
+		), patch(
+			"position_costs.mt5.last_error", return_value=(1, "Success")
+		), patch("position_costs.datetime") as clock:
+			clock.now.return_value = now
+			clock.fromtimestamp.side_effect = datetime.fromtimestamp
+			logs = Path(folder) / "trade_logs"
+			logs.mkdir()
+			state_path = logs / "trade_outcomes_state.json"
+			invalid_states = (
+				{},
+				{"processed_deal_ids": []},
+				{"processed_deal_ids": ["32197180", "32197181"]},
+				{"entry_volume": 0.19},
+				{"entry_price": 104.507},
+				{"symbol": "OTHER"},
+				{"action": "BUY"},
+				{"exit_volume": 0.01, "exit_deal_count": 1},
+				{"commission": float("nan")},
+				{"fee": None},
+			)
+			for invalid in invalid_states:
+				with self.subTest(invalid_state=invalid):
+					state_path.write_text(json.dumps({
+						"pending_positions": {"33453118": {**metadata, **invalid}},
+						"last_history_scan_utc": now.isoformat(),
+					}), encoding="utf-8")
+					if invalid:
+						with self.assertRaises(RuntimeError):
+							get_position_charged_costs(position)
+					else:
+						with self.assertLogs("position_costs", level="WARNING"):
+							self.assertEqual(get_position_charged_costs(position), -1.8)
+			state_path.write_text(json.dumps({
+				"pending_positions": {"33453118": metadata},
+				"last_history_scan_utc": "2026-12-07T09:30:00+00:00",
+			}), encoding="utf-8")
+			with self.assertRaisesRegex(RuntimeError, "not fresh"):
+				get_position_charged_costs(position)
 
 	def test_user_example_is_not_eligible(self) -> None:
 		metrics = calculate_profit_cleanup_metrics(
