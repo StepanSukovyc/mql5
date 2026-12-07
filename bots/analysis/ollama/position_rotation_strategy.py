@@ -74,8 +74,12 @@ class PositionSnapshot:
 	age_seconds: float
 	profit: float
 	swap: float
-	charged_costs: float
+	charged_costs: Optional[float]
 	net_profit: float
+
+	@property
+	def costs_known(self) -> bool:
+		return self.charged_costs is not None
 
 
 def _iter_env_paths() -> tuple[Path, ...]:
@@ -287,15 +291,32 @@ def _snapshot_positions(now_utc: datetime) -> list[PositionSnapshot]:
 			profit = float(position.profit)
 			swap = float(position.swap)
 			volume = float(position.volume)
-			charged_costs = float(get_position_charged_costs(position))
-			values = (server_opened_at, profit, swap, volume, charged_costs)
+			try:
+				charged_costs: Optional[float] = float(get_position_charged_costs(position))
+			except (RuntimeError, ValueError) as exc:
+				charged_costs = None
+				print(
+					f"⚠️  Position rotation skips ticket {getattr(position, 'ticket', 'unknown')} "
+					f"({getattr(position, 'symbol', 'unknown')}): charged costs unavailable; "
+					f"portfolio gate will use profit + swap only ({exc})"
+				)
+			values = (server_opened_at, profit, swap, volume)
 			if (
 				not all(math.isfinite(value) for value in values)
 				or server_opened_at <= 0
 				or volume <= 0
+				or (
+					charged_costs is not None
+					and not math.isfinite(charged_costs)
+				)
 			):
 				raise ValueError("Position contains invalid numeric values")
 			opened_at = _position_time_to_utc(server_opened_at).timestamp()
+			net_profit = (
+				profit + swap + charged_costs
+				if charged_costs is not None
+				else profit + swap
+			)
 			snapshots.append(
 				PositionSnapshot(
 					ticket=int(position.ticket),
@@ -307,7 +328,7 @@ def _snapshot_positions(now_utc: datetime) -> list[PositionSnapshot]:
 					profit=profit,
 					swap=swap,
 					charged_costs=charged_costs,
-					net_profit=round(profit + swap + charged_costs, 2),
+					net_profit=round(net_profit, 2),
 				)
 			)
 		except (AttributeError, TypeError, ValueError, OverflowError) as exc:
@@ -348,7 +369,9 @@ def _log_action(
 			f"{candidate.age_seconds / 60:.2f}" if candidate else "",
 			f"{candidate.profit:.2f}" if candidate else "",
 			f"{candidate.swap:.2f}" if candidate else "",
-			f"{candidate.charged_costs:.2f}" if candidate else "",
+			f"{candidate.charged_costs:.2f}"
+			if candidate and candidate.charged_costs is not None
+			else "unknown" if candidate else "",
 			f"{candidate.net_profit:.2f}" if candidate else "",
 			result,
 			message,
@@ -359,7 +382,9 @@ def _eligible_old_profits(positions: list[PositionSnapshot]) -> list[PositionSna
 	return sorted(
 		(
 			position for position in positions
-			if position.age_seconds > MIN_POSITION_AGE_SECONDS and position.net_profit > 0
+			if position.costs_known
+			and position.age_seconds > MIN_POSITION_AGE_SECONDS
+			and position.net_profit > 0
 		),
 		key=lambda position: position.net_profit,
 		reverse=True,
@@ -392,6 +417,7 @@ def _close_old_profitable_positions(
 		if (
 			current is None
 			or current.age_seconds <= MIN_POSITION_AGE_SECONDS
+			or not current.costs_known
 			or current.net_profit <= 0
 		):
 			continue
@@ -468,7 +494,9 @@ def _run_loss_fallback(
 
 		young_profits = [
 			position for position in positions
-			if position.age_seconds <= MIN_POSITION_AGE_SECONDS and position.net_profit > 0
+			if position.costs_known
+			and position.age_seconds <= MIN_POSITION_AGE_SECONDS
+			and position.net_profit > 0
 		]
 		if young_profits:
 			_log_action(
@@ -511,7 +539,8 @@ def _run_loss_fallback(
 		loss_candidates = sorted(
 			(
 				position for position in positions
-				if position.age_seconds > MIN_POSITION_AGE_SECONDS
+				if position.costs_known
+				and position.age_seconds > MIN_POSITION_AGE_SECONDS
 				and position.net_profit < 0
 				and position.ticket not in attempted_tickets
 			),
@@ -657,6 +686,14 @@ def run_position_rotation_strategy_if_due(
 			effective_open_count -= len(set(state["dry_run_closed_tickets"]) & reflected_tickets)
 
 		portfolio_net_profit = round(sum(position.net_profit for position in positions), 2)
+		unknown_cost_tickets = [
+			str(position.ticket) for position in positions if not position.costs_known
+		]
+		unknown_cost_note = (
+			f", unknown_cost_positions={','.join(unknown_cost_tickets)} "
+			"(portfolio gate uses profit+swap only)"
+			if unknown_cost_tickets else ""
+		)
 		if portfolio_net_profit >= 0:
 			_log_action(
 				service_folder, now_utc=now, window_key=window_key, phase="scan",
@@ -665,6 +702,7 @@ def run_position_rotation_strategy_if_due(
 				message=(
 					f"Combined open-position net P/L is {portfolio_net_profit:.2f}; "
 					"rotation skipped unless the combined result is negative"
+					f"{unknown_cost_note}"
 				),
 			)
 			state["last_evaluated_minute"] = minute_key
@@ -690,10 +728,16 @@ def run_position_rotation_strategy_if_due(
 			if position.age_seconds > MIN_POSITION_AGE_SECONDS
 		]
 		young_profit_count = sum(
-			position.age_seconds <= MIN_POSITION_AGE_SECONDS and position.net_profit > 0
+			position.costs_known
+			and position.age_seconds <= MIN_POSITION_AGE_SECONDS
+			and position.net_profit > 0
 			for position in positions
 		)
-		best_old_position = max(old_positions, key=lambda position: position.net_profit, default=None)
+		best_old_position = max(
+			(position for position in old_positions if position.costs_known),
+			key=lambda position: position.net_profit,
+			default=None,
+		)
 		_log_action(
 			service_folder, now_utc=now, window_key=window_key, phase="scan",
 			dry_run=dry_run, open_position_count=effective_open_count,
@@ -702,7 +746,7 @@ def run_position_rotation_strategy_if_due(
 			message=(
 				f"portfolio_net_profit={portfolio_net_profit:.2f}, "
 				f"old_positions={len(old_positions)}, old_net_profitable={len(profit_candidates)}, "
-				f"young_net_profitable={young_profit_count}"
+				f"young_net_profitable={young_profit_count}{unknown_cost_note}"
 			),
 		)
 		if profit_candidates:

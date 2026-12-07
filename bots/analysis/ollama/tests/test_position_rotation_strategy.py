@@ -577,18 +577,37 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertEqual(len(planned), 3)
 		self.assertEqual([row["open_position_count"] for row in planned], ["10", "9", "8"])
 
-	def test_unavailable_cost_history_prevents_any_close(self) -> None:
-		positions = [self._position(ticket, profit=4.25, swap=-0.75) for ticket in range(1, 9)]
+	def test_position_with_unavailable_costs_is_skipped_not_blocking_rotation(self) -> None:
+		positions = [
+			self._position(1, profit=-1000),
+			*self._positions_with_losses(range(2, 9)),
+		]
+
+		def costs(position: SimpleNamespace) -> float:
+			if position.ticket == 1:
+				raise RuntimeError("deal history unavailable")
+			return 0.0
+
 		with tempfile.TemporaryDirectory() as folder, patch(
 			"position_rotation_strategy.mt5.positions_get", return_value=tuple(positions)
 		), patch(
-			"position_rotation_strategy.get_position_charged_costs",
-			side_effect=RuntimeError("deal history unavailable"),
-		), patch("position_rotation_strategy.close_position_by_ticket") as close:
-			with self.assertRaisesRegex(RuntimeError, "deal history unavailable"):
-				self._run_at(folder, 7, 25)
+			"position_rotation_strategy.get_position_charged_costs", side_effect=costs
+		), patch(
+			"position_rotation_strategy.get_max_open_positions", return_value=13
+		), patch(
+			"position_rotation_strategy.close_position_by_ticket", return_value=True
+		) as close, patch("builtins.print"):
+			self._run_at(folder, 7, 25)
+			self._run_at(folder, 7, 30)
 
-		close.assert_not_called()
+		close.assert_called_once()
+		self.assertEqual(close.call_args.kwargs["position_ticket"], 2)
+
+	def _positions_with_losses(self, tickets: range) -> list[SimpleNamespace]:
+		return [
+			self._position(ticket, profit=-10 * ticket)
+			for ticket in tickets
+		]
 
 	def test_missing_live_history_does_not_block_rotation_with_confirmed_costs(self) -> None:
 		now = self._prague(7, 25)

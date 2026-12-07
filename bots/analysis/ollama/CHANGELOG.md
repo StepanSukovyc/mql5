@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-07 (Skip Positions With Unavailable Charges During Rotation)
+
+- Keep positions with unavailable commission/fee data in the live position count and portfolio gate using their available `profit + swap`, but exclude them from profitable and loss-close candidates.
+- Log the skipped ticket and the incomplete-cost calculation; an unknown-cost position no longer aborts the account-wide rotation scan.
+
 ## 2026-12-07 (Missing Position History and Rotation Margin)
 
 - Recover missing MT5 history costs from the existing outcome ledger only for a single confirmed entry deal, unchanged symbol/direction/volume/entry price, no exits, finite costs, and a history scan at most 120 seconds old. Emit a warning; unknown, stale, or mismatched costs still block the calculation.
