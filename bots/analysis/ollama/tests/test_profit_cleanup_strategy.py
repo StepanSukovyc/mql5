@@ -31,8 +31,29 @@ class ProfitCleanupStrategyTests(unittest.TestCase):
 
 		mock_history.assert_called_once_with(position=456)
 
+	def test_position_costs_fall_back_to_time_range_and_match_identifier(self) -> None:
+		position = SimpleNamespace(identifier=456, ticket=123, time=1_700_000_000)
+		matching_deal = SimpleNamespace(position_id=456, commission=-2.0, fee=-0.25)
+		other_position_deal = SimpleNamespace(position_id=123, commission=-100.0, fee=0.0)
+		for position_filter_result in (None, ()):
+			with self.subTest(position_filter_result=position_filter_result), patch(
+				"position_costs.mt5.history_deals_get",
+				side_effect=(
+					position_filter_result, (other_position_deal, matching_deal)
+				),
+			) as mock_history, patch(
+				"position_costs.mt5.last_error", return_value=(-1, "unavailable")
+			):
+				self.assertEqual(get_position_charged_costs(position), -2.25)
+
+			self.assertEqual(mock_history.call_count, 2)
+			self.assertEqual(mock_history.call_args_list[0].kwargs, {"position": 456})
+			start, end = mock_history.call_args_list[1].args
+			self.assertLess(start.timestamp(), position.time)
+			self.assertGreater(end.timestamp(), position.time)
+
 	def test_position_costs_fail_if_history_is_unavailable_or_empty(self) -> None:
-		position = SimpleNamespace(identifier=456, ticket=123)
+		position = SimpleNamespace(identifier=456, ticket=123, time=1_700_000_000)
 		for history_result in (None, ()):
 			with self.subTest(history_result=history_result), patch(
 				"position_costs.mt5.history_deals_get", return_value=history_result
