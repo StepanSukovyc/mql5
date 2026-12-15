@@ -280,6 +280,73 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertIn("score=1500.00, volume=0.1", fallback["message"])
 		self.assertIn("margin at/below trigger", fallback["message"])
 
+	def test_fallback_prioritizes_negative_swap_then_keeps_high_loss_score_rule(self) -> None:
+		positions = [
+			self._position(1, profit=-120, volume=0.2),
+			self._position(2, profit=-150, volume=0.1),
+			self._position(3, profit=-300, volume=0.01),
+		] + [
+			self._position(ticket, profit=-20 - ticket, volume=1)
+			for ticket in range(4, 9)
+		]
+		positions[0].swap = -0.5
+		positions[1].swap = -0.5
+
+		with tempfile.TemporaryDirectory() as folder, patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch(
+			"position_rotation_strategy.close_position_by_ticket", return_value=True
+		) as close, patch(
+			"position_rotation_strategy.get_position_charged_costs", return_value=0
+		):
+			self._run_at(folder, 7, 25, free_margin_ratio=0.05)
+			self._run_at(folder, 7, 30, free_margin_ratio=0.05)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		close.assert_called_once()
+		self.assertEqual(close.call_args.kwargs["position_ticket"], 2)
+		fallback = next(row for row in logs if row["phase"] == "fallback")
+		self.assertIn("highest score among net losses greater than 99", fallback["message"])
+		self.assertIn("swap_priority=negative swap prioritized", fallback["message"])
+
+	def test_full_position_limit_uses_least_loss_within_negative_swap_group(self) -> None:
+		positions = [
+			self._position(1, profit=-150, volume=0.1),
+			self._position(2, profit=-50, volume=0.01),
+			self._position(3, profit=-200, volume=0.1),
+		] + [
+			self._position(ticket, profit=-200 - ticket, volume=1)
+			for ticket in range(4, 9)
+		]
+		positions[0].swap = -0.5
+		positions[2].swap = -1.0
+
+		with tempfile.TemporaryDirectory() as folder, patch.dict(
+			os.environ, {"MT5_MAX_OPEN_POSITIONS": "8"}
+		), patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch(
+			"position_rotation_strategy.close_position_by_ticket", return_value=True
+		) as close, patch(
+			"position_rotation_strategy.get_position_charged_costs", return_value=0
+		):
+			self._run_at(folder, 7, 25, free_margin_ratio=0.1)
+			self._run_at(folder, 7, 30, free_margin_ratio=0.1)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		close.assert_called_once()
+		self.assertEqual(close.call_args.kwargs["position_ticket"], 1)
+		fallback = next(row for row in logs if row["phase"] == "fallback")
+		self.assertIn("swap_priority=negative swap prioritized", fallback["message"])
+
 	def test_fallback_uses_configured_threshold_and_excludes_equal_loss(self) -> None:
 		positions = [
 			self._position(1, profit=-200, volume=0.01),

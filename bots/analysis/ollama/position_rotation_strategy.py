@@ -559,9 +559,22 @@ def _run_loss_fallback(
 			)
 			return
 
+		negative_swap_candidates = [
+			position for position in loss_candidates if position.swap < 0
+		]
+		if negative_swap_candidates:
+			selection_candidates = negative_swap_candidates
+			swap_priority_reason = (
+				f"negative swap prioritized ({len(negative_swap_candidates)} eligible "
+				"loss position(s))"
+			)
+		else:
+			selection_candidates = loss_candidates
+			swap_priority_reason = "no eligible negative-swap loss positions; using all eligible losses"
+
 		if margin_shortage:
 			high_loss_candidates = [
-				position for position in loss_candidates
+				position for position in selection_candidates
 				if position.net_profit < -high_loss_threshold
 			]
 			if high_loss_candidates:
@@ -576,7 +589,7 @@ def _run_loss_fallback(
 				selection_reason = f"highest score among net losses greater than {high_loss_threshold:g}"
 			else:
 				current = max(
-					loss_candidates,
+					selection_candidates,
 					key=lambda position: (
 						position.net_profit,
 						-position.ticket,
@@ -589,7 +602,7 @@ def _run_loss_fallback(
 			)
 		else:
 			current = max(
-				loss_candidates,
+				selection_candidates,
 				key=lambda position: (
 					position.net_profit,
 					-position.ticket,
@@ -604,6 +617,7 @@ def _run_loss_fallback(
 		loss_per_lot_score = abs(current.net_profit) / current.volume
 		selection_details = (
 			f"reason={pressure_reason}, selection={selection_reason}, "
+			f"swap_priority={swap_priority_reason}, "
 			f"score={loss_per_lot_score:.2f}, volume={current.volume:g}"
 		)
 		attempted_tickets.add(current.ticket)

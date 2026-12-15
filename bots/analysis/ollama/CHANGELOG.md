@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-15 (Negative-Swap Priority in Loss Rotation)
+
+- When loss rotation is already triggered, prefer eligible losing positions with a negative current swap; if none exist, use all eligible losses.
+- Preserve the existing VI selection rules within the preferred group, including the configured high-loss score under margin pressure; record the swap-priority choice in the rotation log.
+
 ## 2026-12-07 (Skip Positions With Unavailable Charges During Rotation)
 
 - Keep positions with unavailable commission/fee data in the live position count and portfolio gate using their available `profit + swap`, but exclude them from profitable and loss-close candidates.
