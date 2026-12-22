@@ -55,16 +55,19 @@ def ask_ollama_final_decision(
         "recommended_symbol": "SYMBOL_NAME",
         "action": "BUY",
         "reasoning": "Silny trend a cisty BUY bias.",
+        "success_probability_percent": 72.0,
         "candidates": [
             {
                 "symbol": "SYMBOL_NAME",
                 "action": "BUY",
                 "reasoning": "Nejsilnejsi kandidat.",
+                "success_probability_percent": 72.0,
             },
             {
                 "symbol": "ALTERNATIVE_SYMBOL",
                 "action": "SELL",
                 "reasoning": "Alternativa pro fallback.",
+                "success_probability_percent": 64.0,
             },
         ],
     }
@@ -86,8 +89,10 @@ UKOL:
 2. Rozhodni se pro BUY nebo SELL.
 3. Strucne zduvodni rozhodnutí (max 2 vety, do 180 znaku).
 4. Pokud davaji smysl alternativy, vrat i 2 az 3 serazene kandidaty pro fallback.
-5. DIVERZIFIKACE: Preferuj symboly bez otevrenych pozic.
-6. Nerikis lot_size ani take_profit - pouze instrument a smer.
+5. U hlavniho doporuceni i kazdeho kandidata vrat ciselne pole success_probability_percent v rozsahu 0 az 100. Jde o konzervativni odhad pravdepodobnosti uspechu, ne o garantovanou ani statisticky kalibrovanou hodnotu. Neodvozuj ji jen z reasoning a pri nejistote ji neprehan.
+6. Zohledni existujici expozici, ale stejny symbol muzes doporucit i pri otevrenych pozicich, pokud to dava smysl. Deterministicky limit poctu pozic na symbol se kontroluje pri exekuci.
+7. Pravdepodobnost alespon 70 % muze obejit deterministicke validatory obchodniho signalu, proto ji odhaduj obzvlast konzervativne. Marzove, rizikove a exekucni kontroly zustavaji zachovane.
+8. Nerikis lot_size ani take_profit - pouze instrument a smer.
 Odpovez POUZE jako JSON bez dalsiho textu:
 
 {response_example}"""

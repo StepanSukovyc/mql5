@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (High-Confidence Advisory Execution)
+
+- Carry the explicit numeric `success_probability_percent` from Gemini/Ollama advisory payloads; bypass only deterministic signal validators at 70% or above, while preserving account, risk, margin, symbol and broker execution checks.
+- Replace the absolute same-symbol position block with a direction-independent concentration limit of at most three positions and no more than one quarter of the configured account position capacity.
+
 ## 2026-12-22 (Negative-Swap-Only Loss Rotation)
 
 - Restrict loss-rotation candidates to eligible losing positions with strictly negative current swap (`swap < 0`); zero and positive swap positions are never used as fallback candidates.

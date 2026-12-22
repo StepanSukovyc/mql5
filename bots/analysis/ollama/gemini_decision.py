@@ -147,17 +147,20 @@ def ask_gemini_final_decision(
 		{
 			"recommended_symbol": "SYMBOL_NAME",
 			"action": "BUY",
-			"reasoning": "Silny trend a cisty BUY bias bez kolize s otevrenymi pozicemi.",
+			"reasoning": "Silny trend a cisty BUY bias pri zohledneni otevrenych pozic.",
+			"success_probability_percent": 72.0,
 			"candidates": [
 				{
 					"symbol": "SYMBOL_NAME",
 					"action": "BUY",
 					"reasoning": "Nejsilnejsi trendovy kandidat.",
+					"success_probability_percent": 72.0,
 				},
 				{
 					"symbol": "ALTERNATIVE_SYMBOL",
 					"action": "SELL",
 					"reasoning": "Slabsi alternativa pro fallback.",
+					"success_probability_percent": 64.0,
 				},
 			],
 		},
@@ -187,13 +190,15 @@ Na základě všech dostupných informací (predikce, otevřené pozice, stav ú
 2. Rozhodni se pro BUY nebo SELL
 		3. Stručně zdůvodni rozhodnutí
 4. Pokud dávají smysl alternativy, vrať i 2 až 3 seřazené kandidáty pro fallback validaci
-4. DIVERZIFIKACE: Preferuj symboly, které ještě nemáš v otevřených pozicích. Pokud již existují otevřené pozice, posuzuj tu s open_price nejblíže aktuální tržní ceně a novou pozici na stejném symbolu otevři POUZE tehdy, když tato nejbližší pozice prodělává více než 15 % aktuální hodnoty účtu; jinak POVINNĚ vyber raději jiný kandidát z dostupných predikcí pro bezpečnou diverzifikaci portfolia.
+5. U hlavního doporučení i každého kandidáta vrať číselné pole `success_probability_percent` v rozsahu 0 až 100. Jde o konzervativní odhad pravděpodobnosti úspěchu obchodu, ne o garantovanou ani statisticky kalibrovanou hodnotu. Neodvozuj ji jen z textu reasoning a při nejistotě ji nepřeháněj.
+6. DIVERZIFIKACE: Zohledni existující expozici; stejný symbol můžeš doporučit i při otevřených pozicích, pokud dává smysl směr a portfolio. Deterministický limit počtu pozic na symbol se kontroluje při exekuci.
 
 DŮLEŽITÉ OBCHODNÍ NASTAVENÍ:
 - Nejsem intradenní obchodník. Pozice držím často více dní (swing styl).
 - Chci ale průběžně generovat zisky na denní bázi.
 - Zohledni transakční náklad: za každých 0.01 lot je poplatek 0.10 USD.
 - Velikost lotu a take_profit už neřídíš ty; ty vybíráš jen instrument a směr.
+- Pravděpodobnost alespoň 70 % může obejít deterministické validátory obchodního signálu, proto ji odhaduj obzvlášť konzervativně. Maržové, rizikové a exekuční kontroly se tím nemění.
 - Pole reasoning musí být krátké: maximálně 1 až 2 krátké věty a přibližně do 180 znaků.
 - U položek v candidates drž reasoning ještě stručnější, ideálně jedna krátká věta.
 

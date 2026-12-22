@@ -48,20 +48,22 @@ _PREDICTION_RESPONSE_SCHEMA = {
 
 _FINAL_DECISION_RESPONSE_SCHEMA = {
 	"type": "OBJECT",
-	"required": ["recommended_symbol", "action", "reasoning"],
+	"required": ["recommended_symbol", "action", "reasoning", "success_probability_percent"],
 	"properties": {
 		"recommended_symbol": {"type": "STRING"},
 		"action": {"type": "STRING", "enum": ["BUY", "SELL"]},
 		"reasoning": {"type": "STRING"},
+		"success_probability_percent": {"type": "NUMBER"},
 		"candidates": {
 			"type": "ARRAY",
 			"items": {
 				"type": "OBJECT",
-				"required": ["symbol", "action", "reasoning"],
+				"required": ["symbol", "action", "reasoning", "success_probability_percent"],
 				"properties": {
 					"symbol": {"type": "STRING"},
 					"action": {"type": "STRING", "enum": ["BUY", "SELL"]},
 					"reasoning": {"type": "STRING"},
+					"success_probability_percent": {"type": "NUMBER"},
 				},
 			},
 		},
@@ -445,14 +447,25 @@ def _validate_prediction_payload(expected_symbol: str, payload: Dict[str, Any]) 
 	}
 
 
-def _normalize_final_decision_candidates(payload: Dict[str, Any]) -> List[Dict[str, str]]:
+def _normalize_success_probability(value: Any, field_name: str) -> Optional[float]:
+	if value is None:
+		return None
+	if isinstance(value, bool) or not isinstance(value, (int, float)):
+		raise GeminiVertexRequestError(f"Field '{field_name}' must be a number between 0 and 100")
+	probability = float(value)
+	if not math.isfinite(probability) or not 0 <= probability <= 100:
+		raise GeminiVertexRequestError(f"Field '{field_name}' must be a number between 0 and 100")
+	return probability
+
+
+def _normalize_final_decision_candidates(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 	raw_candidates = payload.get("candidates")
 	if raw_candidates is None:
 		return []
 	if not isinstance(raw_candidates, list):
 		raise GeminiVertexRequestError("Field 'candidates' must be an array when provided")
 
-	normalized: List[Dict[str, str]] = []
+	normalized: List[Dict[str, Any]] = []
 	seen: set[tuple[str, str]] = set()
 	for index, candidate in enumerate(raw_candidates, start=1):
 		if not isinstance(candidate, dict):
@@ -462,22 +475,27 @@ def _normalize_final_decision_candidates(payload: Dict[str, Any]) -> List[Dict[s
 		reasoning = candidate.get("reasoning")
 		if not isinstance(symbol, str) or not symbol.strip():
 			raise GeminiVertexRequestError(f"Field 'candidates[{index}].symbol' is missing or empty")
-		if action not in {"BUY", "SELL"}:
+		if not isinstance(action, str) or action not in {"BUY", "SELL"}:
 			raise GeminiVertexRequestError(f"Field 'candidates[{index}].action' must be BUY or SELL")
 		if not isinstance(reasoning, str) or not reasoning.strip():
 			raise GeminiVertexRequestError(f"Field 'candidates[{index}].reasoning' is missing or empty")
+		probability = _normalize_success_probability(
+			candidate.get("success_probability_percent"),
+			f"candidates[{index}].success_probability_percent",
+		)
 
 		key = (symbol.strip(), action)
 		if key in seen:
 			continue
 		seen.add(key)
-		normalized.append(
-			{
-				"symbol": symbol.strip(),
-				"action": action,
-				"reasoning": reasoning.strip(),
-			}
-		)
+		normalized_candidate: Dict[str, Any] = {
+			"symbol": symbol.strip(),
+			"action": action,
+			"reasoning": reasoning.strip(),
+		}
+		if probability is not None:
+			normalized_candidate["success_probability_percent"] = probability
+		normalized.append(normalized_candidate)
 
 	return normalized
 
@@ -492,6 +510,10 @@ def _validate_final_decision_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 		raise GeminiVertexRequestError("Field 'action' must be BUY or SELL")
 	if not isinstance(reasoning, str) or not reasoning.strip():
 		raise GeminiVertexRequestError("Field 'reasoning' is missing or empty")
+	probability = _normalize_success_probability(
+		payload.get("success_probability_percent"),
+		"success_probability_percent",
+	)
 	candidates = _normalize_final_decision_candidates(payload)
 
 	normalized_payload = {
@@ -499,6 +521,8 @@ def _validate_final_decision_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 		"action": action,
 		"reasoning": reasoning.strip(),
 	}
+	if probability is not None:
+		normalized_payload["success_probability_percent"] = probability
 	if candidates:
 		normalized_payload["candidates"] = candidates
 

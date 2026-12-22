@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gemini_decision import load_predictions
 from final_decision import (
@@ -19,7 +19,12 @@ from final_decision import (
 	StrategyAttempt,
 	_build_advisory_cache_signature,
 	_build_candidate_queue,
+	_count_open_positions_on_symbol,
+	_extract_ranked_candidates_from_decision_payload,
+	_get_same_symbol_position_limit,
 	_get_gemini_rejection_cooldown_minutes,
+	_run_candidate_signal_validation,
+	_should_bypass_signal_validation,
 	_is_candidate_rejected,
 	_order_strategy_attempts,
 	_log_trade_decision_audit,
@@ -122,6 +127,76 @@ class FinalDecisionRetryTests(unittest.TestCase):
 			candidates = _build_candidate_queue(predictions, advisory_candidates)
 
 		self.assertEqual([candidate.symbol for candidate in candidates], ["CADJPY_ecn"])
+
+	def test_advisory_candidates_preserve_only_explicit_valid_probability(self) -> None:
+		candidates = _extract_ranked_candidates_from_decision_payload(
+			{
+				"recommended_symbol": "EURUSD_ecn",
+				"action": "BUY",
+				"reasoning": "estimated 95% in text is not a structured probability",
+				"success_probability_percent": 70,
+				"candidates": [
+					{
+						"symbol": "USDJPY_ecn",
+						"action": "SELL",
+						"reasoning": "alternative",
+						"success_probability_percent": 69.9,
+					},
+					{
+						"symbol": "GBPUSD_ecn",
+						"action": "BUY",
+						"reasoning": "invalid probability",
+						"success_probability_percent": 101,
+					},
+				],
+			},
+			"gemini_advisory",
+		)
+
+		self.assertEqual(
+			[candidate.success_probability_percent for candidate in candidates],
+			[70.0, 69.9, None],
+		)
+		self.assertTrue(_should_bypass_signal_validation(candidates[0]))
+		self.assertFalse(_should_bypass_signal_validation(candidates[1]))
+		self.assertFalse(_should_bypass_signal_validation(candidates[2]))
+		validator_result = object()
+		signal_validator = Mock(return_value=validator_result)
+		self.assertIsNone(
+			_run_candidate_signal_validation(
+				candidates[0],
+				signal_validator,
+				"EURUSD_ecn",
+				"BUY",
+				{},
+			)
+		)
+		signal_validator.assert_not_called()
+		self.assertIs(
+			_run_candidate_signal_validation(
+				candidates[1],
+				signal_validator,
+				"USDJPY_ecn",
+				"SELL",
+				{},
+			),
+			validator_result,
+		)
+		signal_validator.assert_called_once_with("USDJPY_ecn", "SELL", {})
+
+	def test_same_symbol_position_limit_uses_quarter_of_account_cap_and_maximum_three(self) -> None:
+		with patch("final_decision.get_max_open_positions", return_value=17):
+			self.assertEqual(_get_same_symbol_position_limit(), 3)
+		with patch("final_decision.get_max_open_positions", return_value=8):
+			self.assertEqual(_get_same_symbol_position_limit(), 2)
+
+		self.assertEqual(
+			_count_open_positions_on_symbol(
+				[{"symbol": "eurusd_ecn"}, {"symbol": "EURUSD_ECN"}, {"symbol": "USDJPY_ecn"}],
+				"EURUSD_ecn",
+			),
+			2,
+		)
 
 	def test_last_blocked_strategy_reports_exhausted_fallback(self) -> None:
 		with tempfile.TemporaryDirectory() as temp_dir:

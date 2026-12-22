@@ -227,17 +227,40 @@ class GeminiVertexParsingTests(unittest.TestCase):
 				"recommended_symbol": "EURUSD_ecn",
 				"action": "BUY",
 				"reasoning": "strong setup",
+				"success_probability_percent": 71.5,
 				"candidates": [
-					{"symbol": "EURUSD_ecn", "action": "BUY", "reasoning": "top"},
-					{"symbol": "USDJPY_ecn", "action": "SELL", "reasoning": "alt"},
-					{"symbol": "USDJPY_ecn", "action": "SELL", "reasoning": "duplicate"},
+					{"symbol": "EURUSD_ecn", "action": "BUY", "reasoning": "top", "success_probability_percent": 71.5},
+					{"symbol": "USDJPY_ecn", "action": "SELL", "reasoning": "alt", "success_probability_percent": 68},
+					{"symbol": "USDJPY_ecn", "action": "SELL", "reasoning": "duplicate", "success_probability_percent": 68},
 				],
 			}
 		)
 
 		self.assertEqual(payload["recommended_symbol"], "EURUSD_ecn")
+		self.assertEqual(payload["success_probability_percent"], 71.5)
 		self.assertEqual(len(payload["candidates"]), 2)
 		self.assertEqual(payload["candidates"][1]["symbol"], "USDJPY_ecn")
+		self.assertEqual(payload["candidates"][1]["success_probability_percent"], 68.0)
+
+	def test_final_decision_validation_rejects_out_of_range_probability(self) -> None:
+		from gemini_vertex import GeminiVertexRequestError, _validate_final_decision_payload
+
+		with self.assertRaises(GeminiVertexRequestError):
+			_validate_final_decision_payload(
+				{
+					"recommended_symbol": "EURUSD_ecn",
+					"action": "BUY",
+					"reasoning": "strong setup",
+					"success_probability_percent": 101,
+				}
+			)
+
+	def test_final_decision_schema_requires_explicit_probability_for_each_recommendation(self) -> None:
+		from gemini_vertex import _FINAL_DECISION_RESPONSE_SCHEMA
+
+		self.assertIn("success_probability_percent", _FINAL_DECISION_RESPONSE_SCHEMA["required"])
+		candidate_schema = _FINAL_DECISION_RESPONSE_SCHEMA["properties"]["candidates"]["items"]
+		self.assertIn("success_probability_percent", candidate_schema["required"])
 
 	def test_model_not_found_404_skips_remaining_vertex_models(self) -> None:
 		self.assertTrue(

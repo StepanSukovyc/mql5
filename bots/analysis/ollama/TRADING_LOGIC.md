@@ -14,6 +14,12 @@ Gemini a Ollama dodávají predikce a advisory ranking. Cloud Ollama má navíc 
 
 Pořadí obchodu nepřepíná režim AI ani výpočet lotu a TP. Původní `GEMINI_FULL_CONTROL_EVERY_N_TRADES` byla odstraněna z runtime; případná položka ve starší konfiguraci se ignoruje.
 
+## Advisory kandidáti
+
+Gemini i Ollama vrací číselné `success_probability_percent` (0–100) pro hlavní doporučení i každého kandidáta; procento se nikdy neparsuje z textu `reasoning`. Při hodnotě alespoň 70 % se přeskočí pouze matematický/signal validator daného profilu. Aktivace strategie, poziční a denní limity, blacklist, obchodovatelnost symbolu, výpočet rizika/lotu, maržová kontrola i broker exekuce zůstávají aktivní. Jde o neověřený odhad modelu, nikoli kalibrovanou pravděpodobnost výhry.
+
+Stejný symbol lze otevřít opakovaně bez ohledu na směr, dokud počet jeho otevřených pozic nedosáhne `min(3, max(1, floor(MT5_MAX_OPEN_POSITIONS / 4)))`; při výchozím globálním limitu 17 jsou tedy povoleny nejvýše tři pozice na symbol. Počítají se pozice všech strategií.
+
 ## Automatický balance cap
 
 Pro výpočet dostupné marže strategie používá aktuální balance zaokrouhlený dolů na celé tisíce USD. Například balance `11125` vytvoří strategický cap `11000`; zbylých `125` USD je bezpečnostní rezerva. Při balance `9999` je cap `9000` a rezerva `999` USD.
@@ -93,9 +99,9 @@ Po každé vyzkoušené strategii se v konzoli zobrazí souhrn zamítnutých a p
 - **Vlastní vstupní profil** `ollama_cloud` se při `OLLAMA_CLOUD_ENABLED=true` řadí podle své historické ztráty. Čte predikce ze `SERVICE_DEST_FOLDER/ollama_cloud/predikce`, používá trend-following validaci a vlastní risk, session, cooldown a ownership konfiguraci.
 - **Advisory služba** `_resolve_ollama_cloud_advisory_candidates()` poskytuje finální ranking pouze cloudovému profilu `ollama_cloud`.
 - `OLLAMA_CLOUD_ENABLED` řídí cloudovou predikční službu a aktivaci vstupního profilu. Když je Cloud zapnutá, její per-symbol predikce jsou také vstupem Gemini profilů.
-- Shortlist obsahuje symbol, action a reasoning. Není autoritou pro konečný vstup: kandidáta mohou odmítnout lokální filtry, cooldown, risk nebo exekuce. Za shortlist se připojí lokálně seřazení kandidáti bez duplicit symbol/směr.
+- Shortlist není autoritou pro konečný vstup: kandidáta mohou odmítnout ostatní lokální filtry, cooldown, risk nebo exekuce. Za shortlist se připojí lokálně seřazení kandidáti bez duplicit symbol/směr.
 - Historicky pojmenované `GEMINI_ADVISORY_MAX_CANDIDATES` (výchozí `3`) omezuje počet vrácených cloudových advisory kandidátů, nikoli celkový počet lokálních kandidátů. `GEMINI_DECISION_CACHE_MINUTES` řídí advisory cache a `GEMINI_REJECTION_COOLDOWN_MINUTES` krátký cooldown po chybě exekuce.
-- Běžná odmítnutí kandidáta (signálové filtry, limity, chybějící data nebo otevřená pozice na symbolu) se znovu vyhodnocují v dalším cyklu. Cooldown se ukládá zvlášť pro strategy ID, symbol a směr pouze po selhání exekuce; výchozí `GEMINI_REJECTION_COOLDOWN_MINUTES=5` omezuje opakování neúspěšného příkazu. Původní důvod a expirace jsou v `trade_logs/gemini_advisory_state.json`; starší cooldowny z jiných důvodů se ignorují a odstraní při kontrole kandidáta.
+- Běžná odmítnutí kandidáta (signálové filtry, limity, chybějící data nebo dosažený limit pozic symbolu) se znovu vyhodnocují v dalším cyklu. Cooldown se ukládá zvlášť pro strategy ID, symbol a směr pouze po selhání exekuce; výchozí `GEMINI_REJECTION_COOLDOWN_MINUTES=5` omezuje opakování neúspěšného příkazu. Původní důvod a expirace jsou v `trade_logs/gemini_advisory_state.json`; starší cooldowny z jiných důvodů se ignorují a odstraní při kontrole kandidáta.
 - API konfigurace: `OLLAMA_CLOUD_URL`, `OLLAMA_CLOUD_MODEL`, `OLLAMA_CLOUD_API_KEY`, `OLLAMA_CLOUD_TIMEOUT_SECONDS`.
 
 ### Gemini Prediction

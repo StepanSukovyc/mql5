@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import sys
 from collections import Counter
@@ -102,6 +103,8 @@ TRADE_DECISION_AUDIT_HEADERS = [
 	"reason",
 	"details",
 ]
+HIGH_CONFIDENCE_SIGNAL_BYPASS_PERCENT = 70.0
+MAX_SAME_SYMBOL_OPEN_POSITIONS = 3
 
 TRADE_DECISION_SNAPSHOT_HEADERS = [
 	"timestamp",
@@ -155,10 +158,12 @@ REASON_TEXT_CS = {
 	"daily_trade_limit_reached": "Byl dosazen denni limit obchodu pro strategii.",
 	"rejection_cooldown_active": "Bezi cooldown po predchozim zamitnuti kandidata.",
 	"open_position_exists": "Na tomto symbolu uz existuje otevrena pozice.",
+	"symbol_position_limit_reached": "Byl dosazen limit otevrenych pozic pro tento symbol.",
 	"recent_symbol_trade": "Na tomto symbolu probehl obchod prilis nedavno.",
 	"per_symbol_daily_limit": "Byl dosazen denni limit obchodu pro tento symbol.",
 	"market_data_missing": "Pro symbol chybi market data potrebna pro vyhodnoceni.",
 	"signal_rejected": "Signal alternativni strategie nesplnil vstupni pravidla.",
+	"advisory_probability_threshold_met": "Advisory pravdepodobnost dosahla prahu pro vynechani signalovych validaci.",
 	"crypto_position_limit": "Byl dosazen limit otevrenych crypto pozic.",
 	"symbol_validation_failed": "Symbol neprosel validaci pro exekuci.",
 	"trade_parameters_invalid": "Nepodarilo se pripravit platne parametry obchodu.",
@@ -204,6 +209,7 @@ RULE_REASON_TEXT_CS = {
 	"quant_rsi_not_supportive_short": "RSI nepotvrzuje short kvantitativni setup.",
 	"missing_indicator_data": "Chybi indikatorova data potrebna pro vyhodnoceni.",
 	"open_position_exists": "Na tomto symbolu uz existuje otevrena pozice.",
+	"symbol_position_limit_reached": "Byl dosazen limit otevrenych pozic pro tento symbol.",
 	"recent_symbol_trade": "Na tomto symbolu uz probehl nedavny obchod.",
 	"per_symbol_daily_limit": "Byl dosazen denni limit obchodu pro symbol.",
 	"market_data_missing": "Chybi market data pro vyhodnoceni kandidata.",
@@ -574,8 +580,33 @@ def _get_strategy_activation_margin_percent(account_state: Dict) -> float:
 	return (raw_free_margin / balance) * 100.0
 
 
-def _has_open_position_on_symbol(open_positions: List[Dict], symbol: str) -> bool:
-	return any(str(position.get("symbol", "")) == symbol for position in open_positions)
+def _count_open_positions_on_symbol(open_positions: List[Dict], symbol: str) -> int:
+	normalized_symbol = symbol.strip().casefold()
+	return sum(
+		str(position.get("symbol", "")).strip().casefold() == normalized_symbol
+		for position in open_positions
+	)
+
+
+def _get_same_symbol_position_limit() -> int:
+	"""Cap a symbol at 25% of position slots, never above three positions."""
+	return max(1, min(MAX_SAME_SYMBOL_OPEN_POSITIONS, get_max_open_positions() // 4))
+
+
+def _get_success_probability_percent(value: object) -> Optional[float]:
+	if isinstance(value, bool) or not isinstance(value, (int, float)):
+		return None
+	probability = float(value)
+	if not math.isfinite(probability) or not 0 <= probability <= 100:
+		return None
+	return probability
+
+
+def _should_bypass_signal_validation(candidate: "RankedCandidate") -> bool:
+	return (
+		candidate.success_probability_percent is not None
+		and candidate.success_probability_percent >= HIGH_CONFIDENCE_SIGNAL_BYPASS_PERCENT
+	)
 
 
 def _count_open_crypto_positions(open_positions: List[Dict]) -> int:
@@ -736,6 +767,19 @@ class RankedCandidate:
 	source: str
 	score: float
 	decision_id: Optional[str] = None
+	success_probability_percent: Optional[float] = None
+
+
+def _run_candidate_signal_validation(
+	candidate: RankedCandidate,
+	signal_validator: Callable[[str, str, Dict], object],
+	symbol: str,
+	action: str,
+	market_data: Dict,
+) -> Optional[object]:
+	if _should_bypass_signal_validation(candidate):
+		return None
+	return signal_validator(symbol, action, market_data)
 
 
 @dataclass(frozen=True)
@@ -908,7 +952,17 @@ def _extract_ranked_candidates_from_decision_payload(payload: Dict[str, object],
 	if top_symbol and top_action:
 		key = _candidate_key(top_symbol, top_action)
 		seen.add(key)
-		candidates.append(RankedCandidate(symbol=top_symbol, action=top_action, source=source, score=10_000_000.0))
+		candidates.append(
+			RankedCandidate(
+				symbol=top_symbol,
+				action=top_action,
+				source=source,
+				score=10_000_000.0,
+				success_probability_percent=_get_success_probability_percent(
+					payload.get("success_probability_percent")
+				),
+			)
+		)
 
 	raw_candidates = payload.get("candidates")
 	if isinstance(raw_candidates, list):
@@ -929,6 +983,9 @@ def _extract_ranked_candidates_from_decision_payload(payload: Dict[str, object],
 					action=action,
 					source=f"{source}_candidate_{index}",
 					score=10_000_000.0 - float(index),
+					success_probability_percent=_get_success_probability_percent(
+						candidate.get("success_probability_percent")
+					),
 				)
 			)
 
@@ -996,6 +1053,7 @@ def _log_candidate_queue(service_folder: Path, candidates: List[RankedCandidate]
 				"candidate_queue": candidate_queue,
 				"candidate_rank": candidate_rank,
 				"score": candidate.score,
+				"success_probability_percent": candidate.success_probability_percent,
 			}
 		)
 
@@ -1271,8 +1329,16 @@ def _attempt_strategy_trade(
 				details=active_rejection,
 			)
 			continue
-		if _has_open_position_on_symbol(open_positions, symbol):
-			_record_candidate_rejection(service_folder, profile.context.strategy_id, symbol, action, "open_position_exists")
+		open_symbol_positions = _count_open_positions_on_symbol(open_positions, symbol)
+		symbol_position_limit = _get_same_symbol_position_limit()
+		if open_symbol_positions >= symbol_position_limit:
+			_record_candidate_rejection(
+				service_folder,
+				profile.context.strategy_id,
+				symbol,
+				action,
+				"symbol_position_limit_reached",
+			)
 			_log_trade_decision_audit(
 				service_folder,
 				strategy_id=profile.context.strategy_id,
@@ -1282,7 +1348,11 @@ def _attempt_strategy_trade(
 				candidate_source=candidate.source,
 				stage="candidate_skipped",
 				trade_executed=False,
-				reason="open_position_exists",
+				reason="symbol_position_limit_reached",
+				details={
+					"open_symbol_positions": open_symbol_positions,
+					"max_symbol_positions": symbol_position_limit,
+				},
 			)
 			continue
 		if trade_cooldown_minutes > 0 and count_successful_trades_since(
@@ -1346,29 +1416,19 @@ def _attempt_strategy_trade(
 			)
 			continue
 
-		signal_validation = profile.signal_validator(symbol, action, market_data)
-		if not signal_validation.allowed:
-			_log_jsonl(
-				service_folder,
-				"decision_log.jsonl",
-				{
-					"timestamp": datetime.now(tz=timezone.utc).isoformat(),
-					"strategy_id": profile.context.strategy_id,
-					"symbol": symbol,
-					"action": action,
-					"decision_source": candidate.source,
-					"allowed": False,
-					"reason_codes": signal_validation.reason_codes,
-					"regime_state": signal_validation.regime_state,
-					"metrics": signal_validation.metrics,
-				},
-			)
-			_record_candidate_rejection(
-				service_folder,
-				profile.context.strategy_id,
-				symbol,
-				action,
-				"signal_rejected:" + ",".join(signal_validation.reason_codes),
+		bypass_signal_validation = _should_bypass_signal_validation(candidate)
+		signal_validation = _run_candidate_signal_validation(
+			candidate,
+			profile.signal_validator,
+			symbol,
+			action,
+			market_data,
+		)
+		if bypass_signal_validation:
+			assert candidate.success_probability_percent is not None
+			print(
+				f"   ⚠️  Skipping mathematical signal validation for "
+				f"{candidate.success_probability_percent:.1f}% advisory candidate"
 			)
 			_log_trade_decision_audit(
 				service_folder,
@@ -1377,15 +1437,57 @@ def _attempt_strategy_trade(
 				symbol=symbol,
 				action=action,
 				candidate_source=candidate.source,
-				stage="candidate_rejected",
+				stage="signal_validation_bypassed",
 				trade_executed=False,
-				reason="signal_rejected",
+				reason="advisory_probability_threshold_met",
 				details={
-					"reason_codes": signal_validation.reason_codes,
-					"regime_state": signal_validation.regime_state,
+					"success_probability_percent": candidate.success_probability_percent,
+					"threshold_percent": HIGH_CONFIDENCE_SIGNAL_BYPASS_PERCENT,
 				},
 			)
-			continue
+		else:
+			assert signal_validation is not None
+			if not signal_validation.allowed:
+				_log_jsonl(
+					service_folder,
+					"decision_log.jsonl",
+					{
+						"timestamp": datetime.now(tz=timezone.utc).isoformat(),
+						"strategy_id": profile.context.strategy_id,
+						"symbol": symbol,
+						"action": action,
+						"decision_source": candidate.source,
+						"allowed": False,
+						"reason_codes": signal_validation.reason_codes,
+						"regime_state": signal_validation.regime_state,
+						"metrics": signal_validation.metrics,
+						"success_probability_percent": candidate.success_probability_percent,
+					},
+				)
+				_record_candidate_rejection(
+					service_folder,
+					profile.context.strategy_id,
+					symbol,
+					action,
+					"signal_rejected:" + ",".join(signal_validation.reason_codes),
+				)
+				_log_trade_decision_audit(
+					service_folder,
+					strategy_id=profile.context.strategy_id,
+					strategy_label=profile.label,
+					symbol=symbol,
+					action=action,
+					candidate_source=candidate.source,
+					stage="candidate_rejected",
+					trade_executed=False,
+					reason="signal_rejected",
+					details={
+						"reason_codes": signal_validation.reason_codes,
+						"regime_state": signal_validation.regime_state,
+						"success_probability_percent": candidate.success_probability_percent,
+					},
+				)
+				continue
 
 		symbol_is_crypto = is_crypto_symbol(symbol)
 		if profile.label == "primary" and symbol_is_crypto and open_crypto_positions >= get_crypto_max_open_positions():
@@ -1462,9 +1564,13 @@ def _attempt_strategy_trade(
 		)
 		extra_log_data = {
 			"decision_source": candidate.source,
-			"reason_codes": signal_validation.reason_codes,
-			"regime_state": signal_validation.regime_state,
-			"metrics": signal_validation.metrics,
+			"reason_codes": signal_validation.reason_codes if signal_validation is not None else [],
+			"regime_state": (
+				signal_validation.regime_state
+				if signal_validation is not None else "high_confidence_advisory_bypass"
+			),
+			"metrics": signal_validation.metrics if signal_validation is not None else {},
+			"success_probability_percent": candidate.success_probability_percent,
 		}
 		if risk_plan is not None:
 			extra_log_data.update(
