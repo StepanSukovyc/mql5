@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-22 (Negative-Swap-Only Loss Rotation)
+
+- Restrict loss-rotation candidates to eligible losing positions with strictly negative current swap (`swap < 0`); zero and positive swap positions are never used as fallback candidates.
+- Preserve existing VI selection and all rotation triggers; log and skip the fallback when no negative-swap candidate exists.
+
 ## 2026-12-15 (Negative-Swap Priority in Loss Rotation)
 
 - When loss rotation is already triggered, prefer eligible losing positions with a negative current swap; if none exist, use all eligible losses.

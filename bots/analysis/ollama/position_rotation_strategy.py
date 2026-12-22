@@ -542,6 +542,7 @@ def _run_loss_fallback(
 				if position.costs_known
 				and position.age_seconds > MIN_POSITION_AGE_SECONDS
 				and position.net_profit < 0
+				and position.swap < 0
 				and position.ticket not in attempted_tickets
 			),
 			key=lambda position: (
@@ -555,26 +556,17 @@ def _run_loss_fallback(
 			_log_action(
 				service_folder, now_utc=now_utc, window_key=window_key, phase="fallback",
 				dry_run=dry_run, open_position_count=open_count, candidate=None,
-				result="no_loss_candidate", message="No old net-losing positions to rotate",
+				result="no_negative_swap_loss_candidate",
+				message=(
+					"No old net-losing positions with a strictly negative swap to rotate; "
+					"zero and positive swaps are excluded"
+				),
 			)
 			return
 
-		negative_swap_candidates = [
-			position for position in loss_candidates if position.swap < 0
-		]
-		if negative_swap_candidates:
-			selection_candidates = negative_swap_candidates
-			swap_priority_reason = (
-				f"negative swap prioritized ({len(negative_swap_candidates)} eligible "
-				"loss position(s))"
-			)
-		else:
-			selection_candidates = loss_candidates
-			swap_priority_reason = "no eligible negative-swap loss positions; using all eligible losses"
-
 		if margin_shortage:
 			high_loss_candidates = [
-				position for position in selection_candidates
+				position for position in loss_candidates
 				if position.net_profit < -high_loss_threshold
 			]
 			if high_loss_candidates:
@@ -589,7 +581,7 @@ def _run_loss_fallback(
 				selection_reason = f"highest score among net losses greater than {high_loss_threshold:g}"
 			else:
 				current = max(
-					selection_candidates,
+					loss_candidates,
 					key=lambda position: (
 						position.net_profit,
 						-position.ticket,
@@ -602,7 +594,7 @@ def _run_loss_fallback(
 			)
 		else:
 			current = max(
-				selection_candidates,
+				loss_candidates,
 				key=lambda position: (
 					position.net_profit,
 					-position.ticket,
@@ -617,7 +609,7 @@ def _run_loss_fallback(
 		loss_per_lot_score = abs(current.net_profit) / current.volume
 		selection_details = (
 			f"reason={pressure_reason}, selection={selection_reason}, "
-			f"swap_priority={swap_priority_reason}, "
+			"candidate_filter=negative_swap_only, "
 			f"score={loss_per_lot_score:.2f}, volume={current.volume:g}"
 		)
 		attempted_tickets.add(current.ticket)

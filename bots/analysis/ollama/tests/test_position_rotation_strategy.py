@@ -113,6 +113,10 @@ class PositionRotationStrategyTests(unittest.TestCase):
 			return self._snapshots(positions, now)
 		return snapshots
 
+	def _set_negative_swaps(self, positions: list[SimpleNamespace]) -> None:
+		for position in positions:
+			position.swap = -0.001
+
 	def test_prague_schedule_includes_each_hourly_window_and_stops_at_2035(self) -> None:
 		self.assertTrue(rotation.is_position_rotation_active(self._prague(7, 25)))
 		self.assertTrue(rotation.is_position_rotation_active(self._prague(20, 34)))
@@ -250,6 +254,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 			self._position(ticket, profit=-20 - ticket, volume=1)
 			for ticket in range(6, 10)
 		]
+		self._set_negative_swaps(positions)
 
 		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
 			positions[:] = [position for position in positions if position.ticket != position_ticket]
@@ -280,7 +285,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertIn("score=1500.00, volume=0.1", fallback["message"])
 		self.assertIn("margin at/below trigger", fallback["message"])
 
-	def test_fallback_prioritizes_negative_swap_then_keeps_high_loss_score_rule(self) -> None:
+	def test_fallback_excludes_zero_swap_and_keeps_high_loss_score_rule(self) -> None:
 		positions = [
 			self._position(1, profit=-120, volume=0.2),
 			self._position(2, profit=-150, volume=0.1),
@@ -311,7 +316,27 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertEqual(close.call_args.kwargs["position_ticket"], 2)
 		fallback = next(row for row in logs if row["phase"] == "fallback")
 		self.assertIn("highest score among net losses greater than 99", fallback["message"])
-		self.assertIn("swap_priority=negative swap prioritized", fallback["message"])
+		self.assertIn("candidate_filter=negative_swap_only", fallback["message"])
+
+	def test_fallback_skips_when_no_eligible_loss_has_negative_swap(self) -> None:
+		positions = [self._position(ticket, profit=-100 - ticket) for ticket in range(1, 9)]
+		positions[0].swap = 0.0
+		positions[1].swap = 0.25
+		with tempfile.TemporaryDirectory() as folder, patch(
+			"position_rotation_strategy._snapshot_positions",
+			side_effect=self._snapshot_side_effect(positions),
+		), patch("position_rotation_strategy.close_position_by_ticket") as close:
+			self._run_at(folder, 7, 25, free_margin_ratio=0.01)
+			self._run_at(folder, 7, 30, free_margin_ratio=0.01)
+			with (Path(folder) / "trade_logs" / rotation.LOG_FILE_NAME).open(
+				"r", newline="", encoding="utf-8"
+			) as handle:
+				logs = list(csv.DictReader(handle))
+
+		close.assert_not_called()
+		fallback = next(row for row in logs if row["phase"] == "fallback")
+		self.assertEqual(fallback["result"], "no_negative_swap_loss_candidate")
+		self.assertIn("zero and positive swaps are excluded", fallback["message"])
 
 	def test_full_position_limit_uses_least_loss_within_negative_swap_group(self) -> None:
 		positions = [
@@ -345,13 +370,14 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		close.assert_called_once()
 		self.assertEqual(close.call_args.kwargs["position_ticket"], 1)
 		fallback = next(row for row in logs if row["phase"] == "fallback")
-		self.assertIn("swap_priority=negative swap prioritized", fallback["message"])
+		self.assertIn("candidate_filter=negative_swap_only", fallback["message"])
 
 	def test_fallback_uses_configured_threshold_and_excludes_equal_loss(self) -> None:
 		positions = [
 			self._position(1, profit=-200, volume=0.01),
 			self._position(2, profit=-200.01, volume=1),
 		] + [self._position(ticket, profit=-1) for ticket in range(3, 9)]
+		self._set_negative_swaps(positions)
 		with tempfile.TemporaryDirectory() as folder, patch.dict(
 			os.environ, {"HIGH_LOSS_THRESHOLD": "200"}
 		), patch(
@@ -379,6 +405,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 			self._position(ticket, profit=-30 - ticket, volume=1)
 			for ticket in range(4, 9)
 		]
+		self._set_negative_swaps(positions)
 
 		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
 			positions[:] = [position for position in positions if position.ticket != position_ticket]
@@ -428,6 +455,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 			self._position(1, profit=-150, volume=0.1),
 			self._position(2, profit=-50, volume=0.01),
 		] + [self._position(ticket, profit=-200 - ticket, volume=1) for ticket in range(3, 9)]
+		self._set_negative_swaps(positions)
 
 		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
 			positions[:] = [position for position in positions if position.ticket != position_ticket]
@@ -456,6 +484,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 
 	def test_eight_positions_allow_only_one_fallback_close(self) -> None:
 		positions = [self._position(ticket, profit=-ticket) for ticket in range(1, 9)]
+		self._set_negative_swaps(positions)
 
 		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
 			positions[:] = [position for position in positions if position.ticket != position_ticket]
@@ -520,6 +549,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 
 	def test_failed_fallback_close_logs_missing_tick_error(self) -> None:
 		positions = [self._position(ticket, profit=-ticket) for ticket in range(1, 9)]
+		self._set_negative_swaps(positions)
 		with tempfile.TemporaryDirectory() as folder, patch(
 			"position_rotation_strategy._snapshot_positions",
 			side_effect=self._snapshot_side_effect(positions),
@@ -561,6 +591,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 
 	def test_fallback_runs_when_monitor_skips_a_minute_inside_observed_window(self) -> None:
 		positions = [self._position(ticket, profit=-1) for ticket in range(1, 9)]
+		self._set_negative_swaps(positions)
 		def close_position(*, position_ticket: int, **_kwargs: object) -> bool:
 			positions[:] = [position for position in positions if position.ticket != position_ticket]
 			return True
@@ -607,6 +638,7 @@ class PositionRotationStrategyTests(unittest.TestCase):
 
 	def test_dry_run_does_not_send_orders(self) -> None:
 		positions = [self._position(ticket, profit=-1) for ticket in range(1, 10)]
+		self._set_negative_swaps(positions)
 		with tempfile.TemporaryDirectory() as folder, patch.dict(
 			os.environ, {"POSITION_ROTATION_STRATEGY_DRY_RUN": "true"}
 		), patch(
@@ -671,10 +703,12 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		self.assertEqual(close.call_args.kwargs["position_ticket"], 2)
 
 	def _positions_with_losses(self, tickets: range) -> list[SimpleNamespace]:
-		return [
+		positions = [
 			self._position(ticket, profit=-10 * ticket)
 			for ticket in tickets
 		]
+		self._set_negative_swaps(positions)
+		return positions
 
 	def test_missing_live_history_does_not_block_rotation_with_confirmed_costs(self) -> None:
 		now = self._prague(7, 25)
