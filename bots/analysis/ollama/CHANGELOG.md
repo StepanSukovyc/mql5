@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23 (Hourly Rotation Default Off)
+
+- Keep hourly position rotation opt-in: it runs only with `POSITION_ROTATION_STRATEGY_ENABLED=true`; a missing value defaults to disabled.
+- Preserve the independent old-loss cleanup default of `OLD_LOSS_MAX_AGE_DAYS=77`.
+
 ## Unreleased (High-Confidence Advisory Execution)
 
 - Carry the explicit numeric `success_probability_percent` from Gemini/Ollama advisory payloads; bypass only deterministic signal validators at 70% or above, while preserving account, risk, margin, symbol and broker execution checks.

@@ -413,6 +413,8 @@ Pro ECN účet podle dodaného výpisu broker účtuje celou komisi při vstupn�
 
 ### Ztrátový fallback rotace (Nápad VI)
 
+Hodinová rotace je volitelná: `POSITION_ROTATION_STRATEGY_ENABLED=true` ji zapne, `false` nebo chybějící hodnota ji vypne. Samostatný `old_loss_cleanup` zůstává aktivní a jeho výchozí věkový limit zůstává `OLD_LOSS_MAX_AGE_DAYS=77`; vypnutí hodinové rotace toto pravidlo nemění.
+
 Při každém posouzení se nejdřív sečte čistý P/L všech otevřených pozic. Pokud součet není záporný, rotace v daném posouzení nic nezavírá — ani ziskové pozice. Čistý výsledek zahrnuje profit, swap, skutečně zaúčtované komise a poplatky.
 
 Sdílený výpočet nákladů v `position_costs.py` při chybějící historii zkouší časový dotaz. Pokud ani ten neobsahuje dealy pozice, může použít skutečné komise a poplatky dříve načtené do `trade_logs/trade_outcomes_state.json`: vyžaduje jediný potvrzený deal, shodu identifikátoru, symbolu, směru, objemu a vstupní ceny, žádný výstup a úspěšný scan historie nejvýše 120 sekund starý. Použití uložených nákladů vypíše varování. Prázdná, zastaralá nebo neodpovídající evidence ani neúspěšný časový dotaz se nenahrazují nulou. Rotace při neověřitelných nákladech danou pozici přeskočí jako kandidáta a pokračuje u ostatních; pro portfolio bránu započítá její dostupný `profit + swap`, ale žádnou domyšlenou komisi/fee. Upozornění obsahuje ticket a důvod. Profit protection a ostatní výstupní vrstvy dál selhání nákladů zpracovávají samostatně.

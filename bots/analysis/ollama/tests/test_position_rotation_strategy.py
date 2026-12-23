@@ -77,6 +77,15 @@ class PositionRotationStrategyTests(unittest.TestCase):
 		):
 			self.assertEqual(rotation._get_high_loss_threshold(), 99.0)
 
+	def test_hourly_rotation_is_disabled_when_enable_setting_is_unset(self) -> None:
+		now = self._prague(7, 25)
+		with patch.dict(os.environ, {}, clear=True), patch(
+			"position_rotation_strategy._load_dotenv_value", return_value=None
+		), patch("position_rotation_strategy._snapshot_positions") as snapshot:
+			rotation.run_position_rotation_strategy_if_due(now_utc=now)
+
+		snapshot.assert_not_called()
+
 	def test_invalid_high_loss_threshold_blocks_loss_closing(self) -> None:
 		positions = [self._position(ticket, profit=-ticket) for ticket in range(1, 9)]
 		for value in ("invalid", "", "0", "-1", "nan", "inf"):

@@ -318,6 +318,7 @@ class OldLossCleanupTests(unittest.TestCase):
 		)
 		self.assertEqual(self.log.call_args.args[0], "old_loss_cleanup_closed")
 		self.assertEqual(self.log.call_args.kwargs["close_reason"], "age_limit")
+		self.assertEqual(self.log.call_args.kwargs["max_age_days"], 77)
 
 	def test_age_limit_does_not_close_a_losing_position_with_positive_swap(self) -> None:
 		position = self.position(1, timedelta(days=80), -1, swap=0.1)
